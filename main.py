@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5207            # 与 README 版本号 v52.7 对齐(数值比较用于单实例接管)
+APP_VERSION = 5208            # 与 README 版本号 v52.8 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -6379,6 +6379,20 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 .eq-navbtn.off b{color:var(--sub)}
 .eq-navbtn::before{content:'';width:14px;height:2px;border-radius:2px;background:currentColor}
 .eq-navtip{font-size:11.5px;color:var(--sub)}
+/* v52.8: 云端同步弹窗 */
+.cloud-box{border:1px solid var(--border);border-radius:11px;padding:13px 16px;background:var(--panel2);margin-bottom:11px}
+.cloud-box.warn{border-color:rgba(255,184,107,.45);background:rgba(255,184,107,.07)}
+.cloud-box.detail{background:rgba(0,0,0,.18)}
+.cloud-row{display:flex;align-items:baseline;gap:10px;font-size:13px;color:var(--sub);padding:3.5px 0}
+.cloud-row>span{width:84px;flex:none;color:var(--sub)}
+.cloud-row>b{color:var(--text);font-weight:600;word-break:break-all}
+.cloud-ok{color:var(--good)!important}
+.cloud-bad{color:var(--bad)!important}
+.cloud-box p{margin:6px 0;font-size:13px;color:var(--sub);line-height:1.7}
+.cloud-path{margin:9px 0;padding:9px 12px;border-radius:8px;background:rgba(0,0,0,.3);
+  font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#9ecfae;word-break:break-all}
+.cloud-box code{background:rgba(0,0,0,.25);padding:1px 5px;border-radius:4px;font-size:11.5px;color:#b9d3c3}
+.cloud-note{font-size:12px;color:var(--sub);line-height:1.7;padding:0 2px}
 #eqChart{width:100%;display:block;background:var(--panel2);border:1px solid var(--border);border-radius:12px}
 .eq-pos{margin-top:14px;padding:12px 14px;background:var(--panel2);border:1px solid var(--border);border-radius:12px}
 .eq-pos .hd{display:flex;align-items:baseline;gap:10px;margin-bottom:8px;font-size:12px;color:var(--text)}
@@ -6719,6 +6733,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
       <button class="side-btn" id="btnExport" title="导出全部数据（资金曲线 + 期货/期权交易记录（含开平仓时间）+ 监控池 + 复盘笔记 + 计算器最近方案 + 手续费口径 / 统计区间设置）">⬆</button>
       <button class="side-btn" id="btnImport" title="导入备份（合并资金曲线 + 期货/期权交易记录（含开平仓时间）+ 监控池 + 复盘笔记 + 计算器最近方案 + 手续费口径 / 统计区间设置）">⬇</button>
       <button class="side-btn" id="btnDataDir" style="position:relative" title="把数据存到网盘同步文件夹，换电脑不丢记录">⚙<span id="dataRiskDot" class="hidden" style="position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#e5484d;box-shadow:0 0 0 2px var(--panel)"></span></button>
+      <button class="side-btn" id="btnCloud" style="position:relative" title="云端同步：看上次同步时间 / 立即同步">☁<span id="cloudDot" class="hidden" style="position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#e5484d;box-shadow:0 0 0 2px var(--panel)"></span></button>
       <button class="side-btn" id="btnUpdate" style="position:relative" title="检查更新">⟳<span id="updateDot" class="hidden" style="position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#e5484d;box-shadow:0 0 0 2px var(--panel)"></span></button>
       <button class="side-btn" id="btnContact" title="联系作者 / 赞赏">💬</button>
     </div>
@@ -7845,6 +7860,20 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
   </div>
 
   <!-- 检查更新 modal -->
+  <div class="modalbg hidden" id="cloudBg">
+    <div class="modal" style="width:min(620px,94vw)">
+      <h3><span class="dot"></span>☁ 云端同步</h3>
+      <div id="cloudBody">
+        <div class="tip" style="text-align:center;padding:20px 0">读取中…</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" id="cloudClose">关闭</button>
+        <button class="btn ghost" id="cloudDir">📁 数据目录</button>
+        <button class="btn primary" id="cloudSync">立即同步</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modalbg hidden" id="updateBg">
     <div class="modal" style="width:min(700px,94vw)">
       <h3><span class="dot"></span>⟳ 检查更新</h3>
@@ -14017,6 +14046,159 @@ const EqUI = {
   }
 };
 EqUI.init();
+
+/* ============================================================
+   v52.8 云端同步入口
+   · 之前只有后台静默同步，配好了也看不到状态、没法手动触发（换电脑时全靠猜）
+   · 这里只做「看状态 + 立即同步 + 数据目录」三件事，同步逻辑仍走 cloud_sync.py
+   ============================================================ */
+const CloudUI = {
+  _st: null,
+  _last: null,
+  _dir: '',
+  busy: false,
+
+  init(){
+    const b = $('btnCloud');
+    if (b) b.addEventListener('click', () => this.open());
+    if ($('cloudClose')) $('cloudClose').addEventListener('click', () => this.close());
+    if ($('cloudBg')) $('cloudBg').addEventListener('click', e => {
+      if (e.target === $('cloudBg')) this.close();
+    });
+    if ($('cloudSync')) $('cloudSync').addEventListener('click', () => this.syncNow());
+    if ($('cloudDir')) $('cloudDir').addEventListener('click', () => {
+      this.close();
+      if ($('btnDataDir')) $('btnDataDir').click();
+    });
+    // 启动 12 秒后查一次（等首轮自动同步跑完），失败才亮红点
+    setTimeout(() => this.poll(), 12000);
+  },
+
+  async poll(){
+    try {
+      this._st = await (await fetchT('/api/cloud/status')).json();
+      this.dot();
+    } catch (e) { /* 静默：不影响主流程 */ }
+  },
+
+  dot(){
+    const dot = $('cloudDot');
+    if (!dot) return;
+    const bad = !!(this._st && this._st.configured && this._st.last_ok === false);
+    dot.classList.toggle('hidden', !bad);
+    dot.title = bad ? '上次云端同步失败，点开看原因' : '';
+  },
+
+  open(){
+    if ($('cloudBg')) $('cloudBg').classList.remove('hidden');
+    this.refresh();
+  },
+
+  close(){
+    if ($('cloudBg')) $('cloudBg').classList.add('hidden');
+  },
+
+  async refresh(){
+    const box = $('cloudBody');
+    if (box) box.innerHTML = '<div class="tip" style="text-align:center;padding:20px 0">读取中…</div>';
+    try {
+      const st = await (await fetchT('/api/cloud/status')).json();
+      let dir = '';
+      try { dir = (await (await fetchT('/api/funds/data-info')).json()).data_dir || ''; } catch (e) {}
+      this._st = st;
+      this._dir = dir;
+      this.render();
+      this.dot();
+    } catch (e) {
+      if (box) box.innerHTML = '<div class="tip">读取状态失败：' + escHtml(String(e && e.message || e)) + '</div>';
+    }
+  },
+
+  render(){
+    const box = $('cloudBody');
+    if (!box) return;
+    const st = this._st || {};
+    let html = '';
+    if (!st.configured) {
+      html = '<div class="cloud-box warn"><b>还没配置云端同步</b>'
+        + '<p>把 <code>cloud_config.json</code> 放进数据目录（和 <code>funds.db</code> 同一层）：</p>'
+        + (this._dir ? '<div class="cloud-path">' + escHtml(this._dir) + '</div>' : '')
+        + '<p>内容格式：<code>{"appid":"wx…","appsecret":"…","env":"cloud1-…","enabled":true}</code></p>'
+        + '<p>放好后点「立即同步」即可，不用重启软件。</p></div>'
+        + '<div class="cloud-note">同步范围：<b>账户K线日记录</b> + <b>资金曲线月度</b>。'
+        + '<br>交易记录、监控池、复盘不在云端 —— 换电脑请另外拷 <code>funds.db</code>。</div>';
+    } else {
+      const ok = st.last_ok;
+      const stateTxt = st.enabled ? '<b class="cloud-ok">已启用</b>' : '<b class="cloud-bad">已停用（enabled=false）</b>';
+      const resTxt = (ok === true) ? '<b class="cloud-ok">成功</b>'
+        : (ok === false ? '<b class="cloud-bad">失败</b>' : '<b>—</b>');
+      html = '<div class="cloud-box">'
+        + '<div class="cloud-row"><span>状态</span>' + stateTxt + '</div>'
+        + '<div class="cloud-row"><span>环境</span><b>' + escHtml(st.env || '—') + '</b></div>'
+        + '<div class="cloud-row"><span>上次同步</span><b>' + (st.last_sync ? escHtml(st.last_sync) : '还没同步过') + '</b></div>'
+        + '<div class="cloud-row"><span>结果</span>' + resTxt + '</div>'
+        + '</div>'
+        + this.detailHtml()
+        + '<div class="cloud-note">同步范围：<b>账户K线日记录</b> + <b>资金曲线月度</b>。'
+        + '<br>交易记录、监控池、复盘不在云端 —— 换电脑请另外拷 <code>funds.db</code>。</div>';
+    }
+    box.innerHTML = html;
+    // 没配置就没必要点「立即同步」
+    const sb = $('cloudSync');
+    if (sb) sb.disabled = !st.configured;
+  },
+
+  /** 本次手动同步的明细（拉/推/删 条数） */
+  detailHtml(){
+    const d = this._last;
+    if (!d || !d.tables) return '';
+    const name = { equity_daily: '账户K线', records: '资金曲线' };
+    const rows = Object.keys(d.tables).map(k => {
+      const t = d.tables[k] || {};
+      if (t.error) {
+        return '<div class="cloud-row"><span>' + (name[k] || k) + '</span>'
+          + '<b class="cloud-bad">失败：' + escHtml(String(t.error).slice(0, 70)) + '</b></div>';
+      }
+      const pull = (t.pull && t.pull.pulled) || 0;
+      const push = (t.push && t.push.pushed) || 0;
+      const del = (t.pull && t.pull.removed) || 0;
+      return '<div class="cloud-row"><span>' + (name[k] || k) + '</span>'
+        + '<b>拉 ' + pull + ' · 推 ' + push + (del ? ' · 删 ' + del : '') + '</b></div>';
+    }).join('');
+    if (!rows) return '';
+    return '<div class="cloud-box detail">'
+      + '<div class="cloud-row"><span>本次同步</span><b>' + escHtml(d.at || '') + '</b></div>'
+      + rows + '</div>';
+  },
+
+  async syncNow(){
+    if (this.busy) return;
+    this.busy = true;
+    const btn = $('cloudSync');
+    const oldTxt = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+    try {
+      // 云函数两表各一次调用，给足时间（默认 fetchT 8s 不够）
+      const d = await (await fetchT('/api/cloud/sync',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, 60000)).json();
+      this._last = d;
+      await this.refresh();
+      // 数据可能变了 → 顺手刷新两个页面，免得还要手动切来切去
+      try { if (typeof EqUI !== 'undefined' && EqUI.reload) EqUI.reload(); } catch (e) {}
+      try { if (typeof FundUI !== 'undefined' && FundUI.refreshAll) FundUI.refreshAll(); } catch (e) {}
+    } catch (e) {
+      alert('同步失败：' + (e && e.message || e));
+    } finally {
+      this.busy = false;
+      if (btn) {
+        btn.disabled = !(this._st && this._st.configured);
+        btn.textContent = oldTxt || '立即同步';
+      }
+    }
+  }
+};
+
+CloudUI.init();
 
 FundUI.init();
 // 启动时检查数据是否落在软件目录内(更新软件会删数据) → 亮红点 + 提示一次

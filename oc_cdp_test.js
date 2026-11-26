@@ -448,10 +448,10 @@ async function main() {
   check('tradesArea 内无重复 h1(标题仅全局 header 一个)', tradeTitles === 0, 'count=' + tradeTitles);
   // 5. 侧边栏 side-extras 含 6 个图标按钮(显示设置/导出/导入/数据位置/检查更新/联系作者)
   const sideBtnsCount = await evalJs(ws, `document.querySelectorAll('.side-extras .side-btn').length`);
-  check('侧边栏底部 6 个图标按钮(显示设置/导出/导入/数据位置/检查更新/联系作者)', sideBtnsCount === 6, 'count=' + sideBtnsCount);
+  check('侧边栏底部 7 个图标按钮(显示设置/导出/导入/数据位置/云端同步/检查更新/联系作者)', sideBtnsCount === 7, 'count=' + sideBtnsCount);
   const sideBtnIds = await evalJs(ws, `[...document.querySelectorAll('.side-extras .side-btn')].map(b=>b.id).join(',')`);
-  check('侧边栏按钮 id 顺序 = btnTabPrefs/btnExport/btnImport/btnDataDir/btnUpdate/btnContact',
-        sideBtnIds === 'btnTabPrefs,btnExport,btnImport,btnDataDir,btnUpdate,btnContact', sideBtnIds);
+  check('侧边栏按钮 id 顺序 = btnTabPrefs/btnExport/btnImport/btnDataDir/btnCloud/btnUpdate/btnContact',
+        sideBtnIds === 'btnTabPrefs,btnExport,btnImport,btnDataDir,btnCloud,btnUpdate,btnContact', sideBtnIds);
   // 6. 资金曲线页面移除导入/导出/数据位置按钮(只保留「清除全部」, 用 fundsArea 内 querySelector 避免侧边栏 id 干扰)
   await evalJs(ws, `document.querySelector('#mainTabs .maintab[data-tab="funds"]').click()`);
   await sleep(600);
