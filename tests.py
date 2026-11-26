@@ -2735,7 +2735,7 @@ check("开仓状态列(v51.13): 期权双买分组也留空", bool(_g113d) and _
 # ===== v52.0: 账户权益日线(收盘价口径) =====
 print("\n== 账户K线 v52.0 ==")
 from main import (equity_upsert, equity_delete, equity_days, equity_overview,
-                  _eq_date, _eq_mdd, _eq_equity_before, _fund_db)  # noqa: E402
+                  _eq_date, _eq_mdd, _eq_equity_before, _fund_db, _eq_month_flows)  # noqa: E402
 
 check("账户K线(v52.0): 日期归一(2026/11/25 · 20261125 → 2026-11-25)",
       _eq_date("2026/11/25") == "2026-11-25" and _eq_date("20261125") == "2026-11-25", '')
@@ -2774,6 +2774,23 @@ check("账户K线(v52.0): 本月统计 月初=首根开 / 高 133,555 / 低 106,
 _c = _ov["cum"]
 check("账户K线(v52.3): 累计盈亏 = 期末 − 期初 + 出入金(cash_flow 正=出金, 要加回来)",
       _c["pnl"] == round(106446.75 - _c["base_equity"] + _c["net_flow"], 2), str(_c))
+# v52.7: 净值曲线 = (权益 + 累计出入金) / 期初权益
+_flows = _eq_month_flows()
+_flow_to_m = sum(v for k, v in _flows.items() if k <= "2026-11")
+_beq = _ov["nav"]["base_equity"]
+_expect_nav = round((_ov["days"][-1]["close"] + _flow_to_m) / _beq, 4)
+check("账户K线(v52.7): 净值 = (权益 + 累计出入金) ÷ 期初权益，末点与累计涨幅同源",
+      _ov["nav"]["ok"] and _ov["days"][-1]["nav"] == _expect_nav
+      and _ov["days"][-1]["nav"] == round(1 + _c["pct"], 4),
+      str(_ov["days"][-1]["nav"]) + ' expect=' + str(_expect_nav)
+      + ' 1+pct=' + str(round(1 + _c["pct"], 4)))
+check("账户K线(v52.7): 月线每根都带净值(历史月份来自资金曲线也算)",
+      all(m.get("nav") is not None for m in _ov["months"]),
+      str(_ov["months"][0].get("nav")) + ' ~ ' + str(_ov["months"][-1].get("nav")))
+check("账户K线(v52.7): 净值起点 = 1.00 附近(首月无出入金时 = 月末/月初)",
+      abs(_ov["months"][0]["nav"] - round(_ov["months"][0]["close"] / _beq, 4)) < 0.05,
+      str(_ov["months"][0]))
+
 _m11 = [x for x in _ov["months"] if x["ym"] == "2026-11"]
 check("账户K线(v52.0): 月线有日数据的月份用日聚合(开=首根开 / 收 106,446.75 / 高 133,555)",
       len(_m11) == 1 and _m11[0]["open"] == _anchor_exp

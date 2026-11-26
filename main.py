@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5206            # 与 README 版本号 v52.6 对齐(数值比较用于单实例接管)
+APP_VERSION = 5207            # 与 README 版本号 v52.7 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -3059,6 +3059,22 @@ def _fund_month_equities():
     return out
 
 
+def _eq_month_flows():
+    """按月合计 cash_flow（正=出金/提现，负=入金）→ {"YYYY-MM": flow}
+    ⚠ 日线本身不记出入金(用户口径)，净值曲线只能按「该月资金曲线记的 flow」整月计一次"""
+    db = _fund_db()
+    rows = db.execute(
+        "SELECT year, month, IFNULL(SUM(cash_flow), 0) FROM records GROUP BY year, month"
+    ).fetchall()
+    out = {}
+    for y, m, v in rows:
+        try:
+            out["%04d-%02d" % (int(y), int(m))] = float(v or 0)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def equity_overview(today=None):
     """账户权益总览：日线/月线 K 序列 + 当前状态 + 月度统计 + 回撤 + 仓位占比
     ⚠ 月线 = 日记录聚合(有日记录的月份优先) ∪ 资金曲线月度记录(历史月份兜底)"""
@@ -3069,7 +3085,7 @@ def equity_overview(today=None):
     empty = {
         "ok": True, "empty": True, "base": base, "today": None, "cum": None,
         "month": None, "account_mdd": 0.0, "days": [], "months": [], "pos": [],
-        "pos_now": 0.0,
+        "pos_now": 0.0, "nav": {"ok": False, "base_equity": 0.0, "base_date": ""},
     }
     if not days and not fund_m:
         return empty
@@ -3164,6 +3180,39 @@ def equity_overview(today=None):
     else:
         month_info = None
 
+    # ---- 净值曲线(剔除出入金) ----
+    #   nav = (该期收盘权益 + 截至该期累计出入金) ÷ 期初权益
+    #   ⚠ 和页面上的「累计涨幅」同源(1 + 累计涨幅)，这样曲线终点和数字永远对得上
+    #   ⚠ cash_flow 正=出金，要加回；负=入金，要减掉 —— 否则提现会把净值砸出一个假坑
+    nav_ok = base["equity"] > 0
+    if nav_ok:
+        flows = _eq_month_flows()
+        fkeys = sorted(flows)
+        acc, prefix = 0.0, {}
+        for k in fkeys:
+            acc += flows[k]
+            prefix[k] = acc
+
+        def _flow_until(ym):
+            v = 0.0
+            for k in fkeys:
+                if k <= ym:
+                    v = prefix[k]
+                else:
+                    break
+            return v
+
+        beq = base["equity"]
+        for x in series:
+            x["nav"] = round((x["close"] + _flow_until(x["d"][:7])) / beq, 4)
+        for x in month_list:
+            x["nav"] = round((x["close"] + _flow_until(x["ym"])) / beq, 4)
+    else:
+        for x in series:
+            x["nav"] = None
+        for x in month_list:
+            x["nav"] = None
+
     # ---- 累计盈亏(剔除出入金) ----
     cum = None
     if base["equity"] > 0:
@@ -3207,6 +3256,7 @@ def equity_overview(today=None):
         "months": month_list,
         "pos": pos,
         "pos_now": pos[-1]["ratio"] if pos else 0.0,
+        "nav": {"ok": nav_ok, "base_equity": base["equity"], "base_date": base["date"]},
     }
 
 def fund_combined_summary():
@@ -6318,6 +6368,17 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 #equityArea .pos,.eq-hero .v.pos,.eq-hero .eq-big.pos,.eq-monthbar b.pos{color:var(--bad) !important}
 #equityArea .neg,.eq-hero .v.neg,.eq-hero .eq-big.neg,.eq-monthbar b.neg{color:var(--good) !important}
 .eq-hero .v.pos,.eq-hero .v.neg{font-weight:800}
+/* v52.7: 净值曲线开关 */
+.eq-chartbar{display:flex;align-items:center;gap:10px;margin:0 2px 8px;flex-wrap:wrap}
+.eq-navbtn{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:8px;
+  background:rgba(226,201,133,.10);border:1px solid rgba(226,201,133,.38);color:#e2c985;
+  font-size:12px;cursor:pointer;font-variant-numeric:tabular-nums;font-family:inherit}
+.eq-navbtn b{color:#f0dcae;font-size:13px;font-weight:700}
+.eq-navbtn:hover{background:rgba(226,201,133,.18)}
+.eq-navbtn.off{background:transparent;border-color:var(--border);color:var(--sub)}
+.eq-navbtn.off b{color:var(--sub)}
+.eq-navbtn::before{content:'';width:14px;height:2px;border-radius:2px;background:currentColor}
+.eq-navtip{font-size:11.5px;color:var(--sub)}
 #eqChart{width:100%;display:block;background:var(--panel2);border:1px solid var(--border);border-radius:12px}
 .eq-pos{margin-top:14px;padding:12px 14px;background:var(--panel2);border:1px solid var(--border);border-radius:12px}
 .eq-pos .hd{display:flex;align-items:baseline;gap:10px;margin-bottom:8px;font-size:12px;color:var(--text)}
@@ -13403,6 +13464,8 @@ const EqUI = {
   data: null,
   selDate: '',
   hover: -1,
+  // 净值曲线开关（记在本地，下次打开保持）
+  showNav: (function(){ try { return localStorage.getItem('oc-eq-nav') !== '0'; } catch (e) { return true; } })(),
   _loading: false,
 
   init(){
@@ -13533,6 +13596,16 @@ const EqUI = {
           : '本月 · 还没有日线记录')
       : ('共 ' + (d.months || []).length + ' 个月');
 
+    // 净值图例：当前可见范围的最后一期
+    const navBars = (isDay ? (d.days || []) : (d.months || [])).filter(x => x.nav != null);
+    const navLast = navBars.length ? navBars[navBars.length - 1].nav : null;
+    const navLine = (d.nav && d.nav.ok && navLast != null) ? `
+      <div class="eq-chartbar">
+        <button class="eq-navbtn${this.showNav === false ? ' off' : ''}" id="btnEqNav"
+                title="点一下显示 / 隐藏净值曲线">净值 <b>${Number(navLast).toFixed(4)}</b></button>
+        <span class="eq-navtip">=（权益 ＋ 累计出入金）÷ 期初权益 ${escHtml(this.fmtMoney(d.nav.base_equity).replace('¥ ', ''))}（${escHtml(d.nav.base_date || '—')}），出金/入金不计入涨跌</span>
+      </div>` : '';
+
     box.innerHTML = `
       <div class="eq-hero">
         <div>
@@ -13565,6 +13638,7 @@ const EqUI = {
         <span class="eq-mdd">${escHtml(mddLabel)} <b>${this.fmtPct(mdd)}</b></span>
       </div>
 
+      ${navLine}
       <canvas id="eqChart"></canvas>
 
       <div class="eq-pos">
@@ -13581,7 +13655,18 @@ const EqUI = {
     } else {
       this.draw();
     }
+    const navBtn = $('btnEqNav');
+    if (navBtn) navBtn.addEventListener('click', () => this.toggleNav());
     this.renderDaily();
+  },
+
+  /** 显示/隐藏净值曲线（只重绘画布，不重建 DOM） */
+  toggleNav(){
+    this.showNav = !this.showNav;
+    try { localStorage.setItem('oc-eq-nav', this.showNav ? '1' : '0'); } catch (e) {}
+    const b = $('btnEqNav');
+    if (b) b.classList.toggle('off', !this.showNav);
+    this.draw();
   },
 
   /* v52.4: 每日记录表 —— 过去的记录也能点「修改」，不用重新录一遍 */
@@ -13620,8 +13705,9 @@ const EqUI = {
       + '</div>';
   },
 
-  geo(W, H, bars){
-    const padL = 58, padR = 14, padT = 16, padB = 22;
+  geo(W, H, bars, padR){
+    const padL = 58, padT = 16, padB = 22;
+    padR = (padR == null ? 14 : padR);      // 右侧留白：画净值曲线时要宽一点放刻度
     const cw = Math.max(40, W - padL - padR), ch = Math.max(40, H - padT - padB);
     let hi = -Infinity, lo = Infinity;
     bars.forEach(b => {
@@ -13666,8 +13752,24 @@ const EqUI = {
     const cGrid = 'rgba(255,255,255,0.07)';
     const cBad = cs.getPropertyValue('--bad').trim() || '#ff6b6b';
     const cGood = cs.getPropertyValue('--good').trim() || '#2ecc8f';
-    const geo = this.geo(W, H, bars);
+    // 净值曲线（剔除出入金）：右轴独立刻度，起点 1.00
+    let navHi = 0, navLo = 0, hasNav = false;
+    for (let i = 0; i < bars.length; i++) {
+      const nv = bars[i].nav;
+      if (nv == null) continue;
+      if (!hasNav) { navHi = navLo = nv; hasNav = true; }
+      else { if (nv > navHi) navHi = nv; if (nv < navLo) navLo = nv; }
+    }
+    const showNav = hasNav && this.showNav !== false;
+    if (showNav) {
+      const sp = Math.max(0.01, navHi - navLo);
+      navHi += sp * 0.12; navLo -= sp * 0.12;
+    }
+
+    // ⚠ 右侧留白按「有没有净值数据」定，不按开关 —— 否则每次点开关 K 线都会横着抖一下
+    const geo = this.geo(W, H, bars, hasNav ? 52 : 14);
     const y = v => geo.padT + geo.ch - (v - geo.lo) / (geo.hi - geo.lo) * geo.ch;
+    const yNav = v => geo.padT + geo.ch - (v - navLo) / (navHi - navLo) * geo.ch;
 
     // 网格 + 左侧刻度
     g.font = '11px -apple-system, Segoe UI, Microsoft YaHei, sans-serif';
@@ -13707,6 +13809,45 @@ const EqUI = {
       }
     });
 
+    // 净值曲线（金色线 + 右轴刻度）—— 剔除出入金后的账户净值
+    if (showNav) {
+      g.strokeStyle = 'rgba(226,201,133,.92)';
+      g.lineWidth = 1.8;
+      g.beginPath();
+      let started = false;
+      bars.forEach((b, i) => {
+        if (b.nav == null) return;
+        const cx = geo.padL + geo.step * (i + 0.5);
+        const yy = yNav(b.nav);
+        if (!started) { g.moveTo(cx, yy); started = true; } else { g.lineTo(cx, yy); }
+      });
+      g.stroke();
+      // 线尾点
+      for (let i = bars.length - 1; i >= 0; i--) {
+        if (bars[i].nav == null) continue;
+        const cx = geo.padL + geo.step * (i + 0.5);
+        g.fillStyle = 'rgba(226,201,133,.98)';
+        g.beginPath(); g.arc(cx, yNav(bars[i].nav), 2.8, 0, Math.PI * 2); g.fill();
+        break;
+      }
+      // 右轴刻度（净值）
+      // ⚠ 净值跨度很小(只有 1~2 个点)时，画 5 条刻度会全变成 3.57 / 3.57 …
+      //   这种情况只标一个中点，并多留一位小数
+      g.fillStyle = 'rgba(226,201,133,.85)';
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      const navSpan = navHi - navLo;
+      if (navSpan < 0.02) {
+        const mid = (navHi + navLo) / 2;
+        g.fillText(mid.toFixed(3), W - geo.padR + 6, yNav(mid));
+      } else {
+        for (let i = 0; i <= lines; i++) {
+          const v = navLo + navSpan * i / lines;
+          g.fillText(v.toFixed(2), W - geo.padR + 6, yNav(v));
+        }
+      }
+    }
+
     // 当前值虚线
     const last = bars[bars.length - 1];
     const ly = y(last.close);
@@ -13733,12 +13874,13 @@ const EqUI = {
     if (this.hover >= 0 && bars[this.hover]) {
       const b = bars[this.hover];
       const cx = geo.padL + geo.step * (this.hover + 0.5);
+      const navTxt = (b.nav == null) ? '' : ('  净值 ' + Number(b.nav).toFixed(4));
       const txt = this.period === 'day'
         ? (b.d + '  收 ' + Number(b.close).toLocaleString('en-US', {maximumFractionDigits: 2})
-           + '  ' + this.fmtPct(b.pct))
+           + '  ' + this.fmtPct(b.pct) + navTxt)
         : (b.ym + '  开 ' + Number(b.open).toLocaleString('en-US', {maximumFractionDigits: 0})
            + '  收 ' + Number(b.close).toLocaleString('en-US', {maximumFractionDigits: 0})
-           + '  ' + this.fmtPct(b.pct));
+           + '  ' + this.fmtPct(b.pct) + navTxt);
       g.font = '11.5px -apple-system, Segoe UI, Microsoft YaHei, sans-serif';
       const w = g.measureText(txt).width + 16;
       let bx = Math.min(W - geo.padR - w, Math.max(geo.padL, cx - w / 2));
