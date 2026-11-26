@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5204            # 与 README 版本号 v52.4 对齐(数值比较用于单实例接管)
+APP_VERSION = 5205            # 与 README 版本号 v52.5 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -2725,6 +2725,7 @@ def fund_upsert(strategy, year, month, initial_equity, end_equity, cash_flow, no
     except Exception:
         db.execute("ROLLBACK")
         raise
+    _cloud_mark("records", "%s|%s|%s" % (strategy, year, month))   # v52.5
     return True
 
 
@@ -2734,6 +2735,7 @@ def fund_delete(strategy, year, month):
         "DELETE FROM records WHERE strategy=? AND year=? AND month=?",
         (strategy, year, month),
     )
+    _cloud_mark("records", "%s|%s|%s" % (strategy, year, month), deleted=True)   # v52.5
 
 
 def fund_clear_all():
@@ -2821,6 +2823,67 @@ def fund_yearly_summary(strategy):
     return summary
 
 
+# ===== v52.5: 云端同步埋点（微信云开发，见 cloud_sync.py） =====
+#   ⚠ 只做"本地记账"：写库/删除后更新 sync_state / sync_tombstone，不联网
+#   ⚠ 没配 cloud_config.json 时整段跳过 —— 否则每次写库都要多读一次配置 + 多两次 sqlite 写入
+_CLOUD_CFG = {"key": None, "val": None}
+
+
+def _cloud_cfg():
+    """读数据目录下的 cloud_config.json（按 mtime 缓存，改配置不用重启）"""
+    ddir = os.path.dirname(FUND_DB_PATH)
+    p = os.path.join(ddir, "cloud_config.json")
+    try:
+        st = os.stat(p)
+        key = (p, st.st_mtime, st.st_size)
+    except OSError:
+        return None
+    if _CLOUD_CFG["key"] != key:
+        _CLOUD_CFG["val"] = None
+        try:
+            import cloud_sync
+            _CLOUD_CFG["val"] = cloud_sync.load_config(ddir)
+        except Exception:  # noqa: BLE001
+            _CLOUD_CFG["val"] = None
+        _CLOUD_CFG["key"] = key
+    return _CLOUD_CFG["val"]
+
+
+def _cloud_mark(tbl, pk, deleted=False):
+    """记一条待同步（本地 SQLite 操作，毫秒级，不联网，失败静默）"""
+    if os.environ.get("OC_NO_CLOUD_SYNC") == "1":
+        return
+    if not _cloud_cfg():
+        return
+    try:
+        import cloud_sync
+        conn = _fund_db()
+        if deleted:
+            cloud_sync.tombstone(conn, tbl, pk)
+        else:
+            cloud_sync.touch(conn, tbl, pk)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def cloud_sync_now(tables=None, log=None):
+    """跑一轮完整同步（阻塞，API 用）；未配置 → {"ok": False, "skipped": "not_configured"}"""
+    try:
+        import cloud_sync
+        return cloud_sync.sync_all(_fund_db(), os.path.dirname(FUND_DB_PATH),
+                                   tables=tables, log=log)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def cloud_status():
+    try:
+        import cloud_sync
+        return cloud_sync.status(os.path.dirname(FUND_DB_PATH))
+    except Exception as e:  # noqa: BLE001
+        return {"configured": False, "error": str(e)[:120]}
+
+
 # ===== v51.15: 账户权益日线(收盘价口径) =====
 #   数据源：用户每天收盘后手录一条「收盘权益 + 可用资金」(15:00~15:30 券商 App 上的动态权益)
 #   ⚠ 口径是**收盘价**，不是结算价：与资金曲线的月末权益(结算口径)会有零点几的差，展示时要标清楚
@@ -2872,6 +2935,7 @@ def equity_upsert(d, equity, available=None, note=""):
         "note=excluded.note, updated_at=excluded.updated_at",
         (d, round(eq, 2), None if av is None else round(av, 2), (note or "").strip(), now, now),
     )
+    _cloud_mark("equity_daily", d)          # v52.5: 标记待同步
     return d
 
 
@@ -2879,6 +2943,7 @@ def equity_delete(d):
     d = _eq_date(d)
     db = _fund_db()
     db.execute("DELETE FROM equity_daily WHERE d=?", (d,))
+    _cloud_mark("equity_daily", d, deleted=True)     # v52.5: 记墓碑，否则另一端会把删掉的拉回来
     return True
 
 
@@ -4950,6 +5015,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _json({"ok": True, **fund_export_backup()}))
 
         # ---- v51.15: 账户权益日线 ----
+        elif path == "/api/cloud/status":
+            self._send(200, _json({"ok": True, **cloud_status()}))
+
         elif path == "/api/equity/overview":
             qs = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             today = (qs.get("today") or [None])[0]
@@ -5161,6 +5229,12 @@ class Handler(BaseHTTPRequestHandler):
                 # 用 backup 目录里的某个 .db 快照恢复当前库(恢复前会给当前库再存一份)
                 cnt = fund_restore_backup(params.get("name", ""))
                 self._send(200, _json({"ok": True, **cnt, "msg": "已恢复"}))
+                return
+
+            # ---- v52.5: 云端同步 (POST) ----
+            elif path == "/api/cloud/sync":
+                res = cloud_sync_now()
+                self._send(200, _json(res))
                 return
 
             # ---- v51.15: 账户权益日线 (POST) ----
@@ -5394,6 +5468,25 @@ def main():
 
     # 空闲自动退出(用户关闭窗口后自动回收进程)
     threading.Thread(target=idle_watchdog, args=(server,), daemon=True).start()
+
+    # v52.5: 启动后台云同步（延迟 8 秒，别跟首屏抢；之后每小时一轮）
+    #   未配置 cloud_config.json / OC_NO_CLOUD_SYNC=1 时线程直接退出
+    def _cloud_loop():
+        if os.environ.get("OC_NO_CLOUD_SYNC") == "1":
+            return
+        time.sleep(8)
+        while True:
+            try:
+                if _cloud_cfg():
+                    r = cloud_sync_now(log=lambda m: print("%s %s" % (
+                        datetime.now().strftime("%H:%M:%S"), m)))
+                    if not r.get("ok") and r.get("skipped") != "not_configured":
+                        print("⚠ 云同步未完成: %s" % str(r.get("tables") or r)[:160])
+            except Exception as e:  # noqa: BLE001
+                print("⚠ 云同步异常: %s" % str(e)[:160])
+            time.sleep(3600)
+
+    threading.Thread(target=_cloud_loop, daemon=True).start()
     # 延迟打开浏览器, 确保服务先就绪
     threading.Timer(0.4, open_browser, args=(url,)).start()
 

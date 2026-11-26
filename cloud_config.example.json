@@ -1,0 +1,7 @@
+{
+  "_说明": "把这个文件复制到「数据目录」(和 funds.db 同一层)，改名 cloud_config.json，然后填下面三项",
+  "appid": "wx0000000000000000",
+  "appsecret": "在 mp.weixin.qq.com → 开发管理 → 开发设置 → AppSecret 生成",
+  "env": "cloud1-xxxxxxxxxxxxxx",
+  "enabled": true
+}

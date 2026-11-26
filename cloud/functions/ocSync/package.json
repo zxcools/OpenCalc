@@ -1,0 +1,10 @@
+{
+  "name": "ocSync",
+  "version": "1.0.0",
+  "description": "OpenCalc 云端同步（整表快照）",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
