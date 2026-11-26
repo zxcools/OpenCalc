@@ -166,6 +166,12 @@ python tools/backup_roundtrip.py   # 备份往返验证（两个临时库，导�
 
 > 按天记录，一天内的多次改动合并为一条。
 
+### 2026-11-26（v52.6）
+- 🐞 **修：云同步一直报 `appsecret missing`** —— 微信取 token 的参数名是 `secret`，不是 `appsecret`
+  - 写错名字时微信返回 errcode `41004 appsecret missing`，看着像"没传参数"，实际是"参数名不对"，特别容易误判成密钥填错
+  - 已在 `tests_cloud.py` 里加守卫断言：URL 必须是 `secret=` 且不含 `appsecret=`
+- ✅ 真实环境已验证：`equity_daily` 1 条 + `records` 13 条已成功写入云端 `oc_snapshots`
+
 ### 2026-11-26（v52.5）
 - ☁️ **云端同步通道（第一阶段）**：本地 SQLite 仍是唯一主库，云端只做中转，掉线不影响任何本地功能
   - 新增 `cloud_sync.py`：走微信云开发的**整表快照**（每张表一个文档），一次同步只有 1~2 次云函数调用，不吃配额也不会超时

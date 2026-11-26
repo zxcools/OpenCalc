@@ -42,6 +42,8 @@ CALLS = {"token": 0, "push": 0, "pull": 0}
 def fake_http(url, payload=None, timeout=None):
     if "cgi-bin/token" in url:
         CALLS["token"] += 1
+        # 参数名必须是 secret（写成 appsecret 微信会报 41004），这里守一道
+        assert "secret=" in url and "appsecret=" not in url, "token 参数名写错了: " + url
         return {"access_token": "FAKE_TOKEN", "expires_in": 7200}
     assert "invokecloudfunction" in url, url
     tbl = payload["table"]

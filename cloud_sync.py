@@ -116,8 +116,11 @@ def get_token(cfg, data_dir):
     tok = _load_token(data_dir, cfg["appid"])
     if tok:
         return tok
+    # ⚠ 微信这个接口的参数名是 **secret**，不是 appsecret
+    #   写成 appsecret 会返回 errcode 41004 "appsecret missing"（看着像没传参数，其实传错名字了）
+    #   官方：GET /cgi-bin/token?grant_type=client_credential&appid=APPID&secret=APPSECRET
     qs = urllib.parse.urlencode({"grant_type": "client_credential",
-                                 "appid": cfg["appid"], "appsecret": cfg["appsecret"]})
+                                 "appid": cfg["appid"], "secret": cfg["appsecret"]})
     d = _http_json(TOKEN_URL + "?" + qs)
     tok = d.get("access_token")
     if not tok:
