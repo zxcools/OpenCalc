@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5208            # 与 README 版本号 v52.8 对齐(数值比较用于单实例接管)
+APP_VERSION = 5209            # 与 README 版本号 v52.9 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -13713,10 +13713,10 @@ const EqUI = {
       const isToday = (i === 0);
       return '<tr class="' + (isToday ? 'today' : '') + '" data-d="' + escHtml(x.d) + '">'
         + '<td class="mono">' + escHtml(x.d) + (isToday ? ' <span class="tag lat">最新</span>' : '') + '</td>'
-        + '<td class="mono">' + escHtml(this.fmtMoney(x.close).replace('¥ ', '')) + '</td>'
-        + '<td class="mono ' + this.clsOf(x.chg) + '">' + this.fmtSigned(x.chg) + '</td>'
-        + '<td class="mono ' + this.clsOf(x.pct) + '">' + this.fmtPct(x.pct) + '</td>'
-        + '<td class="mono">' + (x.available == null ? '—' : escHtml(this.fmtMoney(x.available).replace('¥ ', ''))) + '</td>'
+        + '<td class="mono num">' + escHtml(this.fmtMoney(x.close).replace('¥ ', '')) + '</td>'
+        + '<td class="mono num ' + this.clsOf(x.chg) + '">' + this.fmtSigned(x.chg) + '</td>'
+        + '<td class="mono num ' + this.clsOf(x.pct) + '">' + this.fmtPct(x.pct) + '</td>'
+        + '<td class="mono num">' + (x.available == null ? '—' : escHtml(this.fmtMoney(x.available).replace('¥ ', ''))) + '</td>'
         + '<td class="note" title="' + escHtml(x.note || '') + '">' + escHtml(x.note || '—') + '</td>'
         + '<td class="actions" style="text-align:right;white-space:nowrap">'
         + '<button class="rowbtn" data-eqact="edit" data-d="' + escHtml(x.d) + '">修改</button>'
