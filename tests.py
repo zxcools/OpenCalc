@@ -2735,7 +2735,8 @@ check("开仓状态列(v51.13): 期权双买分组也留空", bool(_g113d) and _
 # ===== v52.0: 账户权益日线(收盘价口径) =====
 print("\n== 账户K线 v52.0 ==")
 from main import (equity_upsert, equity_delete, equity_days, equity_overview,
-                  _eq_date, _eq_mdd, _eq_equity_before, _fund_db, _eq_month_flows)  # noqa: E402
+                  _eq_date, _eq_mdd, _eq_equity_before, _fund_db, _eq_month_flows,
+                  _refresh_pos_costs)  # noqa: E402
 
 check("账户K线(v52.0): 日期归一(2026/11/25 · 20261125 → 2026-11-25)",
       _eq_date("2026/11/25") == "2026-11-25" and _eq_date("20261125") == "2026-11-25", '')
@@ -2804,6 +2805,17 @@ check("账户K线(v52.10): 月线仓位占比逐根 = 成本 ÷ 该月收盘权�
 check("账户K线(v52.10): 月线仓位占比都用该月收盘权益做分母(不除以 0)",
       all((mm["close"] <= 0 or m["ratio"] == m["ratio"]) for m, mm in zip(_ov["pos_month"], _ov["months"])),
       str(_ov["pos_month"][-1]))
+
+# v52.12: 持仓成本写进记录（小程序靠它画仓位占比，手机端没有交易记录）
+_rc = _refresh_pos_costs()
+check("账户K线(v52.12): 刷新把持仓成本写进日记录与月度记录",
+      _rc["daily"] >= 1 and _rc["monthly"] >= 1, str(_rc))
+_row = _fund_db().execute("SELECT pos_cost FROM equity_daily WHERE d='2026-11-25'").fetchone()
+check("账户K线(v52.12): 日记录 pos_cost 已写入(不是 NULL)",
+      bool(_row) and _row["pos_cost"] is not None, str(_row and _row["pos_cost"]))
+_rc2 = _refresh_pos_costs()
+check("账户K线(v52.12): 再刷一次不再改动(幂等, 不白刷时间戳)",
+      _rc2["daily"] == 0 and _rc2["monthly"] == 0, str(_rc2))
 
 _m11 = [x for x in _ov["months"] if x["ym"] == "2026-11"]
 check("账户K线(v52.0): 月线有日数据的月份用日聚合(开=首根开 / 收 106,446.75 / 高 133,555)",

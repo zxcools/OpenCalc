@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5211            # 与 README 版本号 v52.11 对齐(数值比较用于单实例接管)
+APP_VERSION = 5212            # 与 README 版本号 v52.12 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -2576,6 +2576,9 @@ def _db_ensure_schema(conn):
         )
         """
     )
+    # v52.12: 持仓成本(成本口径)随记录同步 —— 小程序没有交易记录, 只能靠这个字段画仓位占比
+    _ensure_cols("equity_daily", [("pos_cost", "REAL")])
+    _ensure_cols("records", [("pos_cost", "REAL")])
     _ensure_cols("trade_pool_snapshots", [("mode", "TEXT NOT NULL DEFAULT 'options'")])
     _ensure_cols("trade_reviews", [
         ("mode", "TEXT NOT NULL DEFAULT 'options'"),
@@ -2870,6 +2873,9 @@ def cloud_sync_now(tables=None, log=None):
     """跑一轮完整同步（阻塞，API 用）；未配置 → {"ok": False, "skipped": "not_configured"}"""
     try:
         import cloud_sync
+        # v52.12: 先把最新持仓成本写进 equity_daily / records，再推 →
+        #   手机端没有交易记录，只能靠这两个字段画「仓位占比」
+        _refresh_pos_costs()
         return cloud_sync.sync_all(_fund_db(), os.path.dirname(FUND_DB_PATH),
                                    tables=tables, log=log)
     except Exception as e:  # noqa: BLE001
@@ -3040,6 +3046,61 @@ def _eq_hold_cost_series():
                     queue.pop(0)
         out[day] = round(sum(l[0] * l[1] for v in lots.values() for l in v), 2)
     return out
+
+
+def _refresh_pos_costs():
+    """把「当日/当月持仓成本」写进 equity_daily.pos_cost 与 records.pos_cost
+
+    · 成本来自 _eq_hold_cost_series() 的持仓重放（只有电脑端有交易记录，手机端没有）
+    · ⚠ 只在真的变了才 UPDATE，并且**顺手更新 updated_at** —— 不改时间戳的话云端按 LWW
+      会认为这条没动过，新成本永远同步不到另一台设备
+    """
+    try:
+        cost_map = _eq_hold_cost_series()
+    except Exception:  # noqa: BLE001
+        return {"daily": 0, "monthly": 0}
+    if not cost_map:
+        return {"daily": 0, "monthly": 0}
+    keys = sorted(cost_map)
+
+    def cost_until(day):
+        v = 0.0
+        for k in keys:
+            if k <= day:
+                v = cost_map[k]
+            else:
+                break
+        return round(v, 2)
+
+    db = _fund_db()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    nd = nm = 0
+    NONE = -1e18
+    try:
+        cur = db.execute("SELECT d, IFNULL(pos_cost, ?) AS c FROM equity_daily", (NONE,))
+        for r in cur.fetchall():
+            c = cost_until(str(r["d"])[:10])
+            if r["c"] != NONE and abs(r["c"] - c) < 0.005:
+                continue
+            db.execute("UPDATE equity_daily SET pos_cost=?, updated_at=? WHERE d=?",
+                       (c, now, r["d"]))
+            nd += 1
+        cur2 = db.execute("SELECT strategy, year, month, IFNULL(pos_cost, ?) AS c FROM records", (NONE,))
+        for r in cur2.fetchall():
+            ym = "%04d-%02d" % (int(r["year"]), int(r["month"]))
+            c = cost_until(ym + "-99")
+            if r["c"] != NONE and abs(r["c"] - c) < 0.005:
+                continue
+            db.execute("UPDATE records SET pos_cost=?, updated_at=? "
+                       "WHERE strategy=? AND year=? AND month=?",
+                       (c, now, r["strategy"], r["year"], r["month"]))
+            nm += 1
+        db.commit()
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        db.close()
+    return {"daily": nd, "monthly": nm}
 
 
 def _fund_month_equities():
