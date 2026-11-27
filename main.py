@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5210            # 与 README 版本号 v52.10 对齐(数值比较用于单实例接管)
+APP_VERSION = 5211            # 与 README 版本号 v52.11 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -6328,6 +6328,9 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 .tag.closed{background:rgba(150,160,155,.16);color:#8d9a92}
 .tag.partial{background:rgba(255,180,80,.18);color:#ffb450}
 .tag.unclosed{background:rgba(62,207,143,.18);color:#63d89c}
+/* v52.11: 开仓状态(正常 / 移动止损) —— 同一列统一成胶囊, 只靠颜色区分 */
+.tag.os-normal{background:rgba(150,160,155,.16);color:#8d9a92}
+.tag.os-trail{background:rgba(255,180,80,.18);color:#ffb450}
 /* 方向色(中国习惯): 买入红 / 卖出青; 看涨红 / 看跌青 */
 .tag.buy{background:rgba(255,107,107,.18);color:#ff8484}
 .tag.sell{background:rgba(70,214,234,.18);color:#46d6ea}
@@ -10855,11 +10858,12 @@ const TradeUI = {
         if (ai) ageChip = '<span class="age' + (ai.old ? ' age-old' : '') + '" title="'
           + escHtml(ai.tip) + '">已开 ' + ai.days + ' 天</span>';
       }
-      // v51.13: 开仓状态(仅期权买方) —— 移动止损触发后单独标橙, 正常开仓只写「正常」
+      // v51.13: 开仓状态(仅期权买方) —— trail 橙 / normal 灰
+      // v52.11: 两个都得是胶囊 —— 之前 trail 用 tag、normal 用 dim 小字, 同一列两种形态看着不齐
       const osChip = (this.mode === 'options')
         ? (g.open_state === 'trail'
-            ? '<span class="tag" style="background:rgba(255,180,80,.18);color:#ffb450">移动止损</span>'
-            : '<span class="dim" style="font-size:11.5px">正常</span>')
+            ? '<span class="tag os-trail">移动止损</span>'
+            : '<span class="tag os-normal">正常</span>')
         : '—';
       return `<tr class="clickable" data-u="${escHtml(g.underlying)}" data-b="${escHtml(g.batch || '')}">
         <td class="col-name"${nameTip ? ' title="' + escHtml(nameTip) + '"' : ''}><b>${escHtml(nameTxt)}</b>${cpBadge}${dteChip}${ageChip}${conTxt}</td>
