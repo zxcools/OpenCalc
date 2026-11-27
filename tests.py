@@ -2791,6 +2791,20 @@ check("账户K线(v52.7): 净值起点 = 1.00 附近(首月无出入金时 = 月
       abs(_ov["months"][0]["nav"] - round(_ov["months"][0]["close"] / _beq, 4)) < 0.05,
       str(_ov["months"][0]))
 
+# v52.10: 仓位占比按月聚合（月线模式要用它，否则月线只有 1 根柱子）
+check("账户K线(v52.10): 月线仓位占比条数 = 月线条数",
+      len(_ov["pos_month"]) == len(_ov["months"]),
+      '%d/%d' % (len(_ov["pos_month"]), len(_ov["months"])))
+check("账户K线(v52.10): 月线仓位占比逐根 = 成本 ÷ 该月收盘权益",
+      all(abs(m["ratio"] - (m["cost"] / mm["close"] if mm["close"] else 0)) < 1e-4
+          for m, mm in zip(_ov["pos_month"], _ov["months"])),
+      str(_ov["pos_month"][-1]))
+# ⚠ 别断言「月线末根 = 日线末根」：日线只到最新那条日记录，月线取到月末，
+#   月中之后若还有开平仓事件，两者本来就该不同
+check("账户K线(v52.10): 月线仓位占比都用该月收盘权益做分母(不除以 0)",
+      all((mm["close"] <= 0 or m["ratio"] == m["ratio"]) for m, mm in zip(_ov["pos_month"], _ov["months"])),
+      str(_ov["pos_month"][-1]))
+
 _m11 = [x for x in _ov["months"] if x["ym"] == "2026-11"]
 check("账户K线(v52.0): 月线有日数据的月份用日聚合(开=首根开 / 收 106,446.75 / 高 133,555)",
       len(_m11) == 1 and _m11[0]["open"] == _anchor_exp

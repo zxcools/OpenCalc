@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5209            # 与 README 版本号 v52.9 对齐(数值比较用于单实例接管)
+APP_VERSION = 5210            # 与 README 版本号 v52.10 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -3235,6 +3235,20 @@ def equity_overview(today=None):
         pos.append({"d": x["d"], "cost": round(cur_cost, 2),
                     "ratio": round(cur_cost / x["close"], 6) if x["close"] else 0.0})
 
+    # ---- 月线仓位占比：每个月取「截至该月末」的持仓成本 ----
+    #   ⚠ 月线模式不能复用日线 pos(只覆盖有日记录的几天) —— 拿本月最后一天的成本去比
+    #     一个没有日记录的月份会串味；统一用「<= 月末」的最后一个成本事件，分母用该月收盘权益
+    pos_month = []
+    k2, cur2 = 0, 0.0
+    for m in month_list:
+        ym = m["ym"]
+        last_day = ym + "-99"            # 字符串比较：> 该月任何一天，< 下月 1 号
+        while k2 < len(keys) and keys[k2] <= last_day:
+            cur2 = cost_map[keys[k2]]
+            k2 += 1
+        pos_month.append({"ym": ym, "cost": round(cur2, 2),
+                          "ratio": round(cur2 / m["close"], 6) if m["close"] else 0.0})
+
     # ---- 账户最大回撤：按月线时间轴(有日数据用日收盘, 否则用月末) ----
     seq = []
     for ym in order:
@@ -3255,6 +3269,7 @@ def equity_overview(today=None):
         "days": series,
         "months": month_list,
         "pos": pos,
+        "pos_month": pos_month,
         "pos_now": pos[-1]["ratio"] if pos else 0.0,
         "nav": {"ok": nav_ok, "base_equity": base["equity"], "base_date": base["date"]},
     }
@@ -13495,6 +13510,7 @@ const EqUI = {
   hover: -1,
   // 净值曲线开关（记在本地，下次打开保持）
   showNav: (function(){ try { return localStorage.getItem('oc-eq-nav') !== '0'; } catch (e) { return true; } })(),
+  posHover: -1,        // 仓位占比副图：鼠标悬停的那根（-1 = 没悬停）
   _loading: false,
 
   init(){
@@ -13524,9 +13540,16 @@ const EqUI = {
       }
       if (e.target.closest('#btnEqAddRow')) this.openModal('', true);
     });
-    // 悬停看数值
+    // ⚠ 这两个 canvas 是 render 时 innerHTML 重建的 → 事件必须在每次 render 后重新绑
+    this.bindChartEvents();
+    window.addEventListener('resize', () => { if (this.data) this.draw(); });
+  },
+
+  /** 绑定主图 + 仓位副图的鼠标事件（每次 render 重建 DOM 后调一次） */
+  bindChartEvents(){
     const cv = $('eqChart');
-    if (cv) {
+    if (cv && !cv.dataset.wired) {
+      cv.dataset.wired = '1';
       cv.addEventListener('mousemove', e => {
         const bars = this.bars();
         if (!bars.length) return;
@@ -13542,7 +13565,29 @@ const EqUI = {
         if (this.hover >= 0 && bars[this.hover]) this.selDate = this.keyOf(bars[this.hover]);
       });
     }
-    window.addEventListener('resize', () => { if (this.data) this.draw(); });
+
+    const pv = $('eqPosChart');
+    if (pv && !pv.dataset.wired) {
+      pv.dataset.wired = '1';
+      pv.addEventListener('mousemove', e => {
+        const geo = this._posGeo;
+        if (!geo) return;
+        const n = this.posData().length;
+        if (!n) return;
+        const r = pv.getBoundingClientRect();
+        let i = Math.floor((e.clientX - r.left - geo.padL) / geo.step);
+        i = Math.max(0, Math.min(n - 1, i));
+        if (i !== this.posHover) { this.posHover = i; this.drawPos(geo); }
+      });
+      const clear = () => {
+        if (this.posHover !== -1) {
+          this.posHover = -1;
+          if (this._posGeo) this.drawPos(this._posGeo);
+        }
+      };
+      pv.addEventListener('mouseleave', clear);
+      pv.addEventListener('click', clear);
+    }
   },
 
   async reload(){
@@ -13564,6 +13609,7 @@ const EqUI = {
 
   setPeriod(p){
     this.period = (p === 'month') ? 'month' : 'day';
+    this.posHover = -1;                 // 换了粒度，旧的悬停下标没意义
     document.querySelectorAll('#eqPeriodSeg .fee-opt').forEach(b => {
       const on = b.dataset.p === this.period;
       b.classList.toggle('active', on);
@@ -13602,6 +13648,7 @@ const EqUI = {
   render(){
     const box = $('eqBody');
     if (!box) return;
+    this.posHover = -1;                 // DOM 要重建，悬停状态跟着作废
     const d = this.data;
     if (!d || d.empty){
       box.innerHTML = '<div class="eq-empty">还没有任何记录。<br>点右上角「录入收盘」，把今天 15:00~15:30 看到的账户动态权益填进来，第二天起就会长出一根 K 线。</div>';
@@ -13671,7 +13718,7 @@ const EqUI = {
       <canvas id="eqChart"></canvas>
 
       <div class="eq-pos">
-        <div class="hd">仓位占比 <small>按持仓成本 / 权益</small>
+        <div class="hd">仓位占比 <small>按持仓成本 / 权益 · 鼠标移到柱子上看当天的</small>
           <span class="now">当前 <b>${this.fmtPct(d.pos_now, 2).replace('+', '')}</b></span></div>
         <canvas id="eqPosChart"></canvas>
       </div>
@@ -13686,6 +13733,7 @@ const EqUI = {
     }
     const navBtn = $('btnEqNav');
     if (navBtn) navBtn.addEventListener('click', () => this.toggleNav());
+    this.bindChartEvents();
     this.renderDaily();
   },
 
@@ -13925,11 +13973,21 @@ const EqUI = {
     this.drawPos(geo);
   },
 
+  /** 仓位占比数据：日线用 pos（逐日），月线用 pos_month（逐月） */
+  posData(){
+    const d = this.data || {};
+    return (this.period === 'month' ? (d.pos_month || []) : (d.pos || []));
+  },
+
+  /**
+   * 仓位占比副图
+   *   平时只标最新那根的数字，其余靠鼠标悬停（鼠标移开就清掉）
+   *   ⚠ 月线必须用 pos_month —— 用日线 pos 的话月线模式下只有 1 根柱子
+   */
   drawPos(geo){
     const cv = $('eqPosChart');
     if (!cv) return;
-    const d = this.data;
-    const pos = (d && d.pos) || [];
+    const pos = this.posData();
     const W = cv.clientWidth || cv.parentElement.clientWidth || 720;
     const H = 92;
     const dpr = window.devicePixelRatio || 1;
@@ -13938,25 +13996,56 @@ const EqUI = {
     const g = cv.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
+    this._posGeo = geo;                     // 鼠标反算下标要用
     if (!pos.length) return;
+
     const cs = getComputedStyle(document.documentElement);
     const cSub = cs.getPropertyValue('--sub').trim() || '#8a9a8f';
-    const cBad = cs.getPropertyValue('--bad').trim() || '#ff6b6b';
-    const cGood = cs.getPropertyValue('--good').trim() || '#2ecc8f';
     const baseY = H - 16, maxH = H - 30;
     const maxRatio = Math.max(0.4, ...pos.map(p => Math.abs(p.ratio || 0))) || 0.4;
     const bw = Math.min(15, Math.max(3, geo.step * 0.62));
+    const hover = (this.posHover >= 0 && this.posHover < pos.length) ? this.posHover : -1;
+
+    // 悬停那根先铺一条背景，压在最底下
+    if (hover >= 0) {
+      const cx = geo.padL + geo.step * (hover + 0.5);
+      g.fillStyle = 'rgba(255,255,255,.05)';
+      g.fillRect(cx - geo.step * 0.5, 0, geo.step, baseY + 4);
+    }
+
     pos.forEach((p, i) => {
       const cx = geo.padL + geo.step * (i + 0.5);
       const h = Math.max(1, Math.abs(p.ratio || 0) / maxRatio * maxH);
       g.fillStyle = (p.ratio || 0) >= 0 ? 'rgba(255,107,107,.62)' : 'rgba(46,204,143,.62)';
       g.fillRect(cx - bw / 2, baseY - h, bw, h);
-      if (i === pos.length - 1) {
-        g.fillStyle = cSub; g.font = '11px -apple-system, Segoe UI, Microsoft YaHei, sans-serif';
+
+      // 只标「最新那根」和「鼠标悬停那根」，全标会糊成一片
+      if (i === pos.length - 1 || i === hover) {
+        g.fillStyle = (i === hover) ? '#e6edf3' : cSub;
+        g.font = '11px -apple-system, Segoe UI, Microsoft YaHei, sans-serif';
         g.textAlign = 'center'; g.textBaseline = 'bottom';
-        g.fillText((Math.abs(p.ratio || 0) * 100).toFixed(1) + '%', cx, baseY - h - 2);
+        g.fillText((Math.abs(p.ratio || 0) * 100).toFixed(1) + '%', cx, Math.max(10, baseY - h - 2));
       }
     });
+
+    // 悬停时左上角写清是哪一天/哪个月，别让人猜
+    if (hover >= 0) {
+      const p = pos[hover];
+      const when = (this.period === 'month') ? p.ym : p.d;
+      const txt = when + '　' + (p.ratio * 100).toFixed(2) + '%';
+      g.font = '11px -apple-system, Segoe UI, Microsoft YaHei, sans-serif';
+      g.textAlign = 'left'; g.textBaseline = 'middle';
+      const tw = g.measureText(txt).width + 14;
+      g.fillStyle = 'rgba(10,14,20,.88)';
+      g.strokeStyle = 'rgba(255,255,255,.14)';
+      g.lineWidth = 1;
+      g.beginPath();
+      if (g.roundRect) g.roundRect(geo.padL, 3, tw, 20, 6); else g.rect(geo.padL, 3, tw, 20);
+      g.fill(); g.stroke();
+      g.fillStyle = '#e6edf3';
+      g.fillText(txt, geo.padL + 7, 13);
+    }
+
     g.strokeStyle = 'rgba(255,255,255,.10)'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(geo.padL, baseY + 0.5); g.lineTo(W - geo.padR, baseY + 0.5); g.stroke();
   },
