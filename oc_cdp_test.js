@@ -5405,10 +5405,11 @@ async function main() {
     return out;
   })()`);
 
-  check('侧栏: 六个 tab 小字已去掉冒号',
-        v541.sideSmall.length === 6 && !v541.sideHasColon, JSON.stringify(v541.sideSmall));
-  check('侧栏: 小字内容为 期货 · 期权 / 期权买方 / 期权双买 / 期货模式 / 多策略 / 日线 · 月线',
-        JSON.stringify(v541.sideSmall) === JSON.stringify(['期货 · 期权','期权买方','期权双买','期货模式','多策略','日线 · 月线']),
+  // v53.3: v53.0 加了「期权卖方」这个 tab，之前的 6 项断言没跟上
+  check('侧栏: 七个 tab 小字已去掉冒号',
+        v541.sideSmall.length === 7 && !v541.sideHasColon, JSON.stringify(v541.sideSmall));
+  check('侧栏: 小字内容为 期货 · 期权 / 期权买方 / 期权双买 / 期权卖方 / 期货模式 / 多策略 / 日线 · 月线',
+        JSON.stringify(v541.sideSmall) === JSON.stringify(['期货 · 期权','期权买方','期权双买','期权卖方','期货模式','多策略','日线 · 月线']),
         JSON.stringify(v541.sideSmall));
   check('测算结果: 期货明细改为两列网格',
         v541.fGrid && v541.fCols === 2 && v541.fPerRow === 2,
@@ -5970,8 +5971,9 @@ async function main() {
                    plansShown: !q('recentPlans').classList.contains('hidden')};
     return JSON.stringify(out);
   })()`));
-  check('加仓计算(v51.06): 模式栏第四项「加仓计算」, 且只显示加仓面板',
-        v106.modes.indexOf('addon') === 3 && v106.pane.addon === true && v106.pane.fut
+  // v53.3: v53.0 插进「期权卖方」后加仓排到第 5 位 —— 断言改成「加仓是最后一个」，以后再插模式不会再炸
+  check('加仓计算(v51.06): 模式栏最后一项「加仓计算」, 且只显示加仓面板',
+        v106.modes[v106.modes.length - 1] === 'addon' && v106.pane.addon === true && v106.pane.fut
         && v106.pane.opt && v106.pane.dual && v106.pane.plans,
         JSON.stringify({modes: v106.modes, pane: v106.pane}));
   check('加仓计算(v51.06): 没填权益 → 提示先填当前权益',

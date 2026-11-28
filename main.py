@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5302            # 与 README 版本号 v53.2 对齐(数值比较用于单实例接管)
+APP_VERSION = 5303            # 与 README 版本号 v53.3 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -6353,6 +6353,16 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 .st-note b{font-weight:700}
 .st-card.tp .st-note b{color:#ff8484}
 .st-card.sl .st-note b{color:#4fd8a0}
+/* v53.3: 详情页里多合约时卡片整体收紧一点(弹窗宽度有限, 29px 大字保留) */
+#tdSellTargets .st-card{padding:12px 14px}
+#tdSellTargets .dt-head{margin-bottom:2px}
+/* v53.3: 详情页这些块是「按模式才填内容」的，空着也要占 12~14px 外边距 →
+   切到卖方时 #tdRisk / #tdTpTargets 明明没内容，meta 和卡片之间却空出一大截 */
+#tdRisk:empty,
+#tdCalcCard:empty,
+#tdDualTargets:empty,
+#tdTpTargets:empty,
+#tdSellTargets:empty{display:none}
 /* v53.0: 计算器显隐 —— 不勾的模式直接不占位 */
 .modes .mode.off{display:none}
 .tp-sec{margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--sub);letter-spacing:.3px}
@@ -7862,14 +7872,14 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
             <div class="dual-only" id="tdDualTargets" style="margin:0 0 14px"></div>
             <!-- v50.85: 期权买方(单腿)止盈目标价 —— 按当前持仓的期权价格现算(持仓汇总上方) -->
             <div class="opt-only" id="tdTpTargets" style="margin:0 0 14px"></div>
+            <!-- v53.3: 期权卖方 止盈/止损价位 —— 从持仓表里拿出来, 和计算器同一套大卡 -->
+            <div class="sell-only" id="tdSellTargets" style="margin:0 0 14px"></div>
             <h3 style="font-size:13px;margin:6px 0 8px;color:var(--accent2)">当前持仓(按合约汇总, 仅算未平仓部分)</h3>
             <div class="tblwrap">
               <table class="tbl trades-tbl">
                 <thead><tr>
                   <th>标的</th><th>合约代码</th><th class="opt-only">看涨看跌</th><th>方向</th>
                   <th><span class="help-tip" data-tip="仅算未平仓部分(扣减已平仓后剩余的开仓手数)的加权均价, 不会受已平仓的开仓成本影响">开仓均价 ?</span></th><th>数量</th>
-                  <th class="sell-only" title="开仓时算好的止盈价（权利金跌到这个价就平仓）">止盈价</th>
-                  <th class="sell-only" title="开仓时算好的止损价（权利金涨到这个价就平仓）">止损价</th>
                   <th class="th-prem">权利金</th>
                   <th class="opt-only" title="按交易所规则推算的期权到期日; ≤20 天标红(自然日)">剩余天数</th>
                 </tr></thead>
@@ -10696,18 +10706,6 @@ const TradeUI = {
     this.renderRisk();
   },
 
-  /* 方向文案: 期权 买入/卖出; 期货 多头/空头 */
-  /** v53.1: 卖方持仓的「止盈 / 止损」—— 没存过就显示 —（老记录/其他模式不给这个值） */
-  sellTargetsTxt(h){
-    const f = v => Number(v).toLocaleString('en-US', {maximumFractionDigits: 4});
-    const tp = (h.tp_price === null || h.tp_price === undefined) ? '' : f(h.tp_price);
-    const sl = (h.sl_price === null || h.sl_price === undefined) ? '' : f(h.sl_price);
-    if (!tp && !sl) return '<span style="color:var(--sub)">—</span>';
-    return '<span class="neg">' + (tp || '—') + '</span>'
-      + '<span style="color:var(--sub)"> / </span>'
-      + '<span class="pos">' + (sl || '—') + '</span>';
-  },
-
   dirTxt(d){
     if (this.mode === 'futures') return d === 'buy' ? '多头' : (d === 'sell' ? '空头' : '—');
     return d === 'buy' ? '买入' : (d === 'sell' ? '卖出' : '—');
@@ -11829,6 +11827,75 @@ const TradeUI = {
       + '（正数=仍有风险；0 或负数=已无风险）</div>';
   },
 
+  /* v53.3: 期权卖方 —— 止盈 / 止损价位
+     从「当前持仓」表里拿出来, 用和计算器完全一样的 `🎯 标题 + 两张并排大卡` 呈现:
+       止盈卡(红) / 止损卡(绿), 价格大字 + 到价金额
+     多合约时按合约各给一组（每组标题栏右侧写 合约 · 手数 · 权利金）
+     ⚠ tp_price / sl_price 是开仓时按「权利金报价」算好存下来的, 老记录没有就不显示 */
+  renderSellTargets(d){
+    const box = $('tdSellTargets');
+    if (!box) return;
+    if (this.mode !== 'seller' || !d || !d.holdings || !d.holdings.length){ box.innerHTML = ''; return; }
+    const list = d.holdings.filter(h => h.tp_price != null || h.sl_price != null);
+    if (!list.length){ box.innerHTML = ''; return; }
+
+    const money = v => '¥' + Math.abs(Number(v || 0)).toLocaleString('en-US', {maximumFractionDigits: 2});
+    const num = v => Number(v || 0).toLocaleString('en-US', {maximumFractionDigits: 4});
+    // 单位: 从合约代码开头的字母找品种（rb2611C3600 → rb → 元/吨）
+    const unitOf = code => {
+      const m = String(code || '').match(/^([a-zA-Z]+)/);
+      const c = m ? CONTRACTS.find(x => x.code.toLowerCase() === m[1].toLowerCase()) : null;
+      return (c && c.unit) ? String(c.unit).split('/')[0] : '';
+    };
+    const pctTxt = (target, base, up) => {
+      if (target == null || !base) return '';
+      const r = up ? (target / base - 1) * 100 : (1 - target / base) * 100;
+      const v = Math.round(r);
+      return (Number.isFinite(v) && v > 0) ? v : '';
+    };
+
+    box.innerHTML = list.map(h => {
+      const base = Number(h.open_price) || 0;
+      const u0 = unitOf(h.contract);
+      const uTxt = u0 ? ('元/' + u0) : '元';
+      // 到价能赚/会亏: 权利金与报价成正比 → (差价 ÷ 原报价) × 持仓权利金
+      const tpAmt = (h.tp_price == null || !base) ? null : h.premium * (base - Number(h.tp_price)) / base;
+      const slAmt = (h.sl_price == null || !base) ? null : h.premium * (Number(h.sl_price) - base) / base;
+      const tpPct = pctTxt(h.tp_price, base, false);
+      const slPct = pctTxt(h.sl_price, base, true);
+      const who = escHtml(h.contract) + ' · ' + h.qty + ' 手';
+
+      const card = (cls, kTitle, price, pct, note, amt, sign) => {
+        if (price == null){
+          return '<div class="st-card ' + cls + '">'
+            + '<span class="st-k">' + kTitle + '</span>'
+            + '<span class="st-line"><b class="st-px" style="opacity:.45">—</b></span>'
+            + '<span class="st-note">这条持仓没存过' + kTitle.slice(0, 2) + '价（老记录，重开一次即可记上）</span>'
+            + '</div>';
+        }
+        return '<div class="st-card ' + cls + '">'
+          + '<span class="st-k">' + kTitle + (pct ? '（权利金' + (sign > 0 ? '涨' : '跌') + ' ' + pct + '%）' : '') + '</span>'
+          + '<span class="st-line"><b class="st-px">' + num(price) + '</b>'
+          + '<span class="st-u">' + uTxt + '</span></span>'
+          + '<span class="st-note">' + note + ' <b>' + (amt == null ? '—' : money(amt)) + '</b>'
+          + '<span style="opacity:.7">（' + h.qty + ' 手）</span></span>'
+          + '</div>';
+      };
+
+      return '<div class="dt-head">'
+        + '<span class="dt-ico">🎯</span>'
+        + '<span class="dt-title">止盈 / 止损价位<small>' + who + ' · 开仓 ¥' + num(h.open_price) + ' ' + uTxt + '</small></span>'
+        + '<span class="dt-sum">权利金 <b>' + money(h.premium) + '</b></span>'
+        + '</div>'
+        + '<div class="sell-target-grid">'
+        + card('tp', '止盈价', h.tp_price, tpPct, '到价平仓可赚', tpAmt, -1)
+        + card('sl', '止损价', h.sl_price, slPct, '到价平仓会亏', slAmt, 1)
+        + '</div>';
+    }).join('<div style="height:14px"></div>')
+      + '<div class="tip" style="margin-top:8px">价格按<b>权利金报价</b>算，取开仓时存下的值（之后改止盈/止损比例要重新开仓）；'
+      + '金额按当前剩余手数估算。</div>';
+  },
+
   renderOptTargets(d){
     const box = $('tdTpTargets');
     if (!box) return;
@@ -12071,7 +12138,7 @@ const TradeUI = {
     // 持仓汇总
     const hb = $('tdHoldings');
     if (!d.holdings.length){
-      hb.innerHTML = '<tr><td colspan="' + (this.isFut() ? 6 : (this.mode === 'seller' ? 10 : 8)) + '" style="text-align:center;padding:14px;color:var(--sub)">当前无持仓(全部已平仓)</td></tr>';
+      hb.innerHTML = '<tr><td colspan="' + (this.isFut() ? 6 : 8) + '" style="text-align:center;padding:14px;color:var(--sub)">当前无持仓(全部已平仓)</td></tr>';
     } else {
       hb.innerHTML = d.holdings.map(h => `<tr>
         <td>${escHtml(this.underlyingText(h.underlying || d.underlying))}</td>
@@ -12080,8 +12147,6 @@ const TradeUI = {
         <td><span class="tag ${h.direction==='buy'?'buy':'sell'}">${this.dirTxt(h.direction)}</span></td>
         <td>${h.open_price.toLocaleString('en-US',{maximumFractionDigits:4})}</td>
         <td>${h.qty}</td>
-        <td class="sell-only pos">${h.tp_price == null ? '—' : Number(h.tp_price).toLocaleString('en-US',{maximumFractionDigits:4})}</td>
-        <td class="sell-only neg">${h.sl_price == null ? '—' : Number(h.sl_price).toLocaleString('en-US',{maximumFractionDigits:4})}</td>
         <td>${h.premium.toLocaleString('en-US',{maximumFractionDigits:2})}</td>
         <td class="opt-only"><span class="dte" data-codes="${escHtml(h.contract)}"></span></td>
       </tr>`).join('');
@@ -12105,6 +12170,7 @@ const TradeUI = {
     this.renderCalcCard(d);        // 期货: 顶部测算结果卡
     this.renderDualTargets(d);     // v50.63: 双买: 持仓汇总上方的止盈价测算
     this.renderOptTargets(d);      // v50.85: 期权买方: 持仓汇总上方的止盈目标价位
+    this.renderSellTargets(d);     // v53.3: 期权卖方: 止盈/止损价位(两张并排大卡)
     this.renderRiskStrip(d);       // v51.11: 期权买方: 当前剩余风险 = 已平仓权利金 − 持仓权利金
     this.loadReviews();            // 底部复盘笔记(两个模式都有)
   },
