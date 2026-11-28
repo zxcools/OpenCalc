@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5304            # 与 README 版本号 v53.4 对齐(数值比较用于单实例接管)
+APP_VERSION = 5305            # 与 README 版本号 v53.5 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -1170,6 +1170,11 @@ def calc_seller(params):
         "margin_rate": margin_rate,
         "margin_per_lot": margin_per_lot,
         "margin_total": margin_total,
+        # v53.5: 保证金占用占权益的比例 —— 前端拿它判断「超过 50% 提示风险较大」
+        #   ⚠ 手数由权利金预算推出，保证金是另一回事，可能远超权益；这个比例就是给用户看的
+        "equity": round(equity, 2),
+        "margin_pct": round(margin_total / equity * 100, 2) if equity > 0 else 0.0,
+        "margin_over_half": bool(equity > 0 and margin_total > equity * 0.5),
         "fees": fees,
         "enough_lots": max_lots >= 1,
     }
@@ -9749,14 +9754,29 @@ function updateEntrySHint(){
   if (!h) return;
   const price = parseFloat(($('entryS') || {}).value) || 0;
   const m = selOptMult();
+  const strike = parseFloat(($('optStrikeS') || {}).value) || 0;
+  const mrPct = (lastCalcS && lastCalcS.margin_rate) || 16;      // 与后端 SELLER_MARGIN_RATE 一致
+  let line1;
   if (price > 0){
     const prem = price * m;
     if ($('optPremiumS')) $('optPremiumS').value = fmtTrim(prem);
-    h.innerHTML = '每手权利金 = <b>' + fmtTrim(price) + '</b> × 乘数 <b>' + m + '</b> = <b>'
+    line1 = '每手权利金 = <b>' + fmtTrim(price) + '</b> × 乘数 <b>' + m + '</b> = <b>'
       + fmtMoney(prem) + '</b>（卖出时收到）';
   } else {
-    h.innerHTML = '填期权价格后自动算每手权利金（= 报价 × 合约乘数 ' + m + '）';
+    line1 = '填期权价格后自动算每手权利金（= 报价 × 合约乘数 ' + m + '）';
   }
+  // v53.5: 每手保证金 = 行权价 × 乘数 × 保证金率（估算，不含虚值抵扣）
+  let line2;
+  if (strike > 0){
+    const mg = strike * m * mrPct / 100;
+    line2 = '每手保证金 ≈ <b>' + fmtTrim(strike) + '</b> × <b>' + m + '</b> × <b>' + mrPct + '%</b> = <b>'
+      + fmtMoney(mg) + '</b>（下单占用）';
+  } else {
+    line2 = '每手保证金：填行权价后自动算（行权价 × 乘数 × ' + mrPct + '%）';
+  }
+  h.innerHTML = line1 + '<br>' + line2;
+  // 估算口径放进 title，正文不再挤成两行
+  h.title = '每手保证金 = 行权价 × 期权乘数 × 保证金率 ' + mrPct + '%，为估算值（不含虚值抵扣），实际占用以券商为准';
 }
 
 function calcSeller(){
@@ -9835,8 +9855,26 @@ function renderS(d){
       + '</div></div>';
   }
   $('rRrS').textContent = d.rr ? d.rr.toFixed(2) : '—';
-  $('rMarginS').textContent = d.margin_total > 0
-    ? fmtMoney(d.margin_total) + '（每手 ' + fmtMoney(d.margin_per_lot) + '）' : '—';
+  // v53.5: 参考保证金带上「占权益多少」；超过 50% 标橙提醒
+  const mgEl = $('rMarginS');
+  if (mgEl){
+    if (d.margin_total > 0){
+      const pct = (d.margin_pct != null) ? Number(d.margin_pct) : 0;
+      // ⚠ 这里外层 .v 是 white-space:nowrap + ellipsis，长串会被「…」截掉 → 拆成两行
+      mgEl.innerHTML = '<span style="display:block">' + fmtMoney(d.margin_total) + '</span>'
+        + '<span style="display:block;font-size:11px;font-weight:400;line-height:1.4;color:'
+        + (d.margin_over_half ? '#ffb450' : 'var(--sub)') + '">每手 ' + fmtMoney(d.margin_per_lot)
+        + (pct > 0 ? ' · 占权益 ' + pct.toFixed(0) + '%' : '') + '</span>';
+      mgEl.style.color = d.margin_over_half ? '#ffb450' : '';
+      mgEl.title = d.margin_over_half
+        ? '按 ' + d.max_lots + ' 手开仓，占用保证金已达权益的 ' + pct.toFixed(0) + '%（超过 50%）'
+        : '';
+    } else {
+      mgEl.textContent = '—';
+      mgEl.style.color = '';
+      mgEl.title = '';
+    }
+  }
 
   const badge = $('rIvBadgeS');
   if (badge){
@@ -9859,7 +9897,12 @@ function renderS(d){
   if (warn){
     const msgs = [];
     if (!d.enough_lots) msgs.push('按当前可投入金额连 1 手都开不出来 —— 调大风险额度，或换权利金更低的合约。');
-    if (d.margin_total > d.budget){
+    // v53.5: 保证金占用超过权益 50% —— 手数按权利金预算推出来的，保证金可能远超权益
+    if (d.margin_over_half){
+      msgs.push('按 ' + d.max_lots + ' 手开仓要占用保证金 ' + fmtMoney(d.margin_total)
+        + '，已达权益的 ' + Number(d.margin_pct || 0).toFixed(0) + '%（超过 50%）—— 风险较大，'
+        + '建议减到 ' + Math.max(1, Math.floor(d.equity * 0.5 / (d.margin_per_lot || 1))) + ' 手以内，或换保证金更低的合约。');
+    } else if (d.margin_total > d.budget){
       msgs.push('参考保证金 ' + fmtMoney(d.margin_total) + ' 超过可投入金额 ' + fmtMoney(d.budget)
         + '，下单前请核对账户可用资金。');
     }
@@ -9892,7 +9935,7 @@ function renderS(d){
   ['entryS','optStrikeS','optDeltaS','optMonthS'].forEach(id => {
     const el = $(id);
     if (el) el.addEventListener('input', () => {
-      if (id === 'entryS') updateEntrySHint();
+      if (id === 'entryS' || id === 'optStrikeS') updateEntrySHint();   // v53.5: 保证金要用行权价
       if (curMode === 'seller') calcSeller();
     });
   });

@@ -2797,6 +2797,30 @@ check("卖方(v53.4): 普通编辑(只改手数)不抹掉比例",
 check("卖方(v53.4): 备份导入列含 止盈/止损 价与比例",
       all(c in _TRADE_IMPORT_COLS for c in ("tp_price", "sl_price", "tp_pct", "sl_pct")),
       str([c for c in ("tp_price", "sl_price", "tp_pct", "sl_pct") if c not in _TRADE_IMPORT_COLS]))
+
+# ---- v53.5: 每手保证金 与「占用超权益 50%」提示 ----
+_mg = calc_seller({"equity": 1000000, "code": "rb", "month": "2611", "strike": 3600,
+                   "entry": 95, "direction": "call", "risk_percent": 3})
+check("卖方(v53.5): 每手保证金 = 行权价 × 乘数 × 16% = 5760",
+      _mg["margin_per_lot"] == 5760.0, _mg["margin_per_lot"])
+check("卖方(v53.5): 保证金占权益 17.86%，未超 50% 不给风险提示",
+      abs(_mg["margin_pct"] - 17.86) < 0.01 and _mg["margin_over_half"] is False,
+      "%s / %s" % (_mg["margin_pct"], _mg["margin_over_half"]))
+_mg2 = calc_seller({"equity": 1000000, "code": "cu", "month": "2703", "strike": 90000,
+                    "entry": 168, "direction": "call", "risk_percent": 3})
+check("卖方(v53.5): cu 35 手占用 252 万 = 权益 252% → 标记超 50%",
+      _mg2["margin_total"] == 2520000.0 and abs(_mg2["margin_pct"] - 252.0) < 0.01
+      and _mg2["margin_over_half"] is True,
+      "%s / %s%%" % (_mg2["margin_total"], _mg2["margin_pct"]))
+_mg3 = calc_seller({"equity": 1000000, "code": "rb", "month": "2611", "strike": 3600,
+                    "entry": 95, "direction": "call", "risk_percent": 3,
+                    "margin_rate": 50})
+check("卖方(v53.5): 保证金率可调(50% → 每手 18000)，占比算得出来",
+      _mg3["margin_per_lot"] == 18000.0 and _mg3["margin_pct"] > 0, _mg3["margin_per_lot"])
+_equity = 1000000.0
+check("卖方(v53.5): margin_pct = margin_total ÷ equity × 100",
+      abs(_mg2["margin_pct"] - round(_mg2["margin_total"] / _mg2["equity"] * 100, 2)) < 1e-9,
+      _mg2["margin_pct"])
 trade_delete(_ts_id)
 
 # ===== v52.0: 账户权益日线(收盘价口径) =====
