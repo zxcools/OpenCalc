@@ -321,7 +321,7 @@ async function main() {
   // 侧边栏导入导出按钮存在
   const sideBtns = await evalJs(ws, `JSON.stringify({ex: !!document.getElementById('btnExport'), im: !!document.getElementById('btnImport'), tabs: document.querySelectorAll('#mainTabs .maintab').length})`);
   const sb = JSON.parse(sideBtns);
-  check('侧边栏导出/导入按钮 + 6个tab(计算器/期权买方/期货/期权双买/资金曲线/账户K线)', sb.ex === true && sb.im === true && sb.tabs === 6, sideBtns);
+  check('侧边栏导出/导入按钮 + 7个tab(计算器/买方/双买/卖方/期货/资金曲线/账户K线)', sb.ex === true && sb.im === true && sb.tabs === 7, sideBtns);
   // 箭头方向: 导出 ⬆(出去) / 导入 ⬇(进来)
   const arrowDir = await evalJs(ws, `JSON.stringify({ex: document.getElementById('btnExport').textContent.trim(), im: document.getElementById('btnImport').textContent.trim()})`);
   const ad = JSON.parse(arrowDir);
@@ -461,15 +461,15 @@ async function main() {
   check('资金曲线页保留「清除全部」', fb.clearAll === true, fundsBtns);
 
   // ---- v50.99 侧边栏显示设置: 勾选控制入口显隐, 数据不受影响 ----
-  await evalJs(ws, `(()=>{localStorage.removeItem('oc-side-tabs'); localStorage.removeItem('oc-side-tabs-v2'); FundUI.applySideTabs();})()`);
+  await evalJs(ws, `(()=>{localStorage.removeItem('oc-side-tabs'); localStorage.removeItem('oc-side-tabs-v2'); localStorage.removeItem('oc-side-mig53'); FundUI.applySideTabs();})()`);
   const tabAllOn = await evalJs(ws, `document.querySelectorAll('#mainTabs .maintab:not(.tab-off)').length`);
-  check('默认 6 个侧栏入口全部显示(含账户K线)', tabAllOn === 6, 'count=' + tabAllOn);
+  check('默认 7 个侧栏入口全部显示(含账户K线/期权卖方)', tabAllOn === 7, 'count=' + tabAllOn);
   await evalJs(ws, `document.getElementById('btnTabPrefs').click()`);
   await sleep(300);
   const tpOpen = await evalJs(ws, `!document.getElementById('tabPrefsBg').classList.contains('hidden')`);
   check('点 ☰ 打开「侧边栏显示设置」弹窗', tpOpen === true);
   const tpBoxes = await evalJs(ws, `document.querySelectorAll('#tpList input[data-ptab]').length`);
-  check('设置弹窗列出 6 个可勾选页面(含账户K线)', tpBoxes === 6, 'count=' + tpBoxes);
+  check('设置弹窗列出 7 个可勾选页面(含账户K线/期权卖方)', tpBoxes === 7, 'count=' + tpBoxes);
   // 取消 资金曲线 + 期权双买, 保存
   await evalJs(ws, `(()=>{
     document.querySelectorAll('#tpList input[data-ptab]').forEach(b=>{ b.checked = (b.dataset.ptab!=='funds' && b.dataset.ptab!=='tradesDual'); });
@@ -483,8 +483,8 @@ async function main() {
     closed: !document.getElementById('tabPrefsBg').classList.contains('hidden')
   })`);
   const ts = JSON.parse(tpState);
-  check('取消勾选后侧栏只剩 4 个入口(含账户K线)', ts.vis.join(',') === 'calc,trades,tradesFut,equity', tpState);
-  check('偏好写入 localStorage(oc-side-tabs-v2)', ts.stored === '["calc","trades","tradesFut","equity"]', String(ts.stored));
+  check('取消勾选后侧栏只剩 5 个入口(含账户K线/期权卖方)', ts.vis.join(',') === 'calc,trades,tradesSeller,tradesFut,equity', tpState);
+  check('偏好写入 localStorage(oc-side-tabs-v2)', ts.stored === '["calc","trades","tradesSeller","tradesFut","equity"]', String(ts.stored));
   check('保存后弹窗关闭', ts.closed === false, tpState);
   check('当前页被关掉 → 自动落到第一个可见页', ts.active === 'calc', 'active=' + ts.active);
   // 隐藏页仍可程序跳转(「加入记录」跳交易记录·双买): 页面切过去 + 入口临时显示
@@ -507,9 +507,9 @@ async function main() {
   const guard = await evalJs(ws, `JSON.stringify({msg: window.__alertMsg, kept: localStorage.getItem('oc-side-tabs-v2'), open: !document.getElementById('tabPrefsBg').classList.contains('hidden')})`);
   const gd = JSON.parse(guard);
   check('一个都不勾时拒绝保存并提示', !!gd.msg && gd.open === true, guard);
-  check('拒绝保存不污染已存偏好', gd.kept === '["calc","trades","tradesFut","equity"]', String(gd.kept));
+  check('拒绝保存不污染已存偏好', gd.kept === '["calc","trades","tradesSeller","tradesFut","equity"]', String(gd.kept));
   // 恢复默认(后续用例依赖侧栏完整)
-  await evalJs(ws, `(()=>{document.getElementById('tpCancel').click();localStorage.removeItem('oc-side-tabs');FundUI.applySideTabs();document.querySelector('#mainTabs .maintab[data-tab="calc"]').click();})()`);
+  await evalJs(ws, `(()=>{document.getElementById('tpCancel').click();localStorage.removeItem('oc-side-tabs');localStorage.removeItem('oc-side-tabs-v2');localStorage.removeItem('oc-side-mig53');FundUI.applySideTabs();document.querySelector('#mainTabs .maintab[data-tab="calc"]').click();})()`);
   await sleep(400);
 
   // ---- 场景H: v50.3 主页面右推 + 操作列 ✎🗑 + 详情 header 三按钮右上 + grid 同时显示 + 移除策略自定义 ----
@@ -2202,8 +2202,8 @@ async function main() {
                            futGroups, optGroups, layTm, mainTitle, futColHidden});
   })()`);
   const v59 = JSON.parse(v59Run);
-  check('三模式(v50.59): 计算器模式按钮为 期货/期权买方/期权双买/加仓(v51.06)',
-        JSON.stringify(v59.modeBtns) === JSON.stringify(['futures', 'options', 'dual', 'addon']), v59Run);
+  check('计算器模式按钮为 期货/期权买方/期权双买/期权卖方/加仓(v53.0)',
+        JSON.stringify(v59.modeBtns) === JSON.stringify(['futures', 'options', 'dual', 'seller', 'addon']), v59Run);
   check('三模式(v50.59): 切到双买后只显示双买字段', v59.dualShown && v59.optHidden && v59.futHidden, v59Run);
   check('双买测算(v50.59): 结果卡显示两腿手数与权利金合计',
         v59.shown && v59.qC === '1' && v59.qP === '1' && /18,300/.test(v59.premTxt),
@@ -2248,7 +2248,7 @@ async function main() {
     const modes = [...document.querySelectorAll('.modes > .mode')];
     const modeCols = getComputedStyle(document.querySelector('.modes')).gridTemplateColumns.split(' ').length;
     const modeTops = modes.map(m => Math.round(m.getBoundingClientRect().top));
-    const modeOneRow = (new Set(modeTops).size === 1) && modeCols === 4;   // v51.06: 四个模式一行
+    const modeOneRow = (new Set(modeTops).size === 1) && modeCols === 5;   // v53.0: 五个模式一行
     const modeH = Math.round(modes[0].getBoundingClientRect().height);
 
     // ---- B) 期权价格 ⇄ 每手权利金 双向联动 ----
@@ -2316,7 +2316,7 @@ async function main() {
                            firstCell, poolDisp, tdTitle});
   })()`);
   const v60 = JSON.parse(v60Run);
-  check('模式选择框(v50.60): 三个模式排成一行(3 列)', v60.modeOneRow === true,
+  check('模式选择框(v53.0): 五个模式排成一行(5 列)', v60.modeOneRow === true && v60.modeCols === 5,
         'cols=' + v60.modeCols + ' h=' + v60.modeH);
   check('双买价格联动(v50.60): 改动期权价格或每手权利金, 另一个自动换算',
         parseFloat(v60.syncedPrem) === 2500 * v60.lcMult && parseFloat(v60.syncedPrice) === 4000 / v60.lcMult,
@@ -2399,8 +2399,8 @@ async function main() {
                            metaHasIv: /IV/.test(meta), apiIv, apiIvPct, keepIv});
   })()`);
   const v61 = JSON.parse(v61Run);
-  check('侧栏顺序(v52.0): 计算器 / 期权买方 / 期权双买 / 期货 / 资金曲线 / 账户K线',
-        JSON.stringify(v61.order) === JSON.stringify(['calc', 'trades', 'tradesDual', 'tradesFut', 'funds', 'equity']),
+  check('侧栏顺序(v53.0): 计算器 / 买方 / 双买 / 卖方 / 期货 / 资金曲线 / 账户K线',
+        JSON.stringify(v61.order) === JSON.stringify(['calc', 'trades', 'tradesDual', 'tradesSeller', 'tradesFut', 'funds', 'equity']),
         JSON.stringify(v61.order));
   check('联系作者(v50.61): 只保留一个按钮(左下角浮动按钮已删)',
         v61.floatBtn === false && v61.sideContact === true,

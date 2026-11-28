@@ -1462,7 +1462,7 @@ check("策略列表 = 期权买方 / 期货 / 期权双买",
       FUND_STRATEGIES == ["期权买方", "期货", "期权双买"], str(FUND_STRATEGIES))
 check("旧名 abe 自动归一为「期权买方」", norm_strategy("abe") == STRATEGY_OPTIONS_BUY)
 check("未知策略名原样返回(调用方再判)", norm_strategy("随便") == "随便")
-check("交易模式三值", TRADE_MODES == ("options", "dual", "futures"), str(TRADE_MODES))
+check("交易模式四值(v53.0 加期权卖方)", TRADE_MODES == ("options", "dual", "futures", "seller"), str(TRADE_MODES))
 
 # 老库里的 abe 记录: 迁移在 _fund_db() 初始化时完成 → 现在应查得到「期权买方」
 _old = fund_list_records("abe")          # 兼容: 传旧名也能查到(内部归一)
@@ -2731,6 +2731,39 @@ trade_upsert({"underlying": _u113, "contract": "cu2612C72000", "op_type": "open"
 _g113d = [g for g in trade_groups(mode="dual") if g["underlying"] == _u113]
 check("开仓状态列(v51.13): 期权双买分组也留空", bool(_g113d) and _g113d[0]["open_state"] == "",
       str(_g113d and _g113d[0].get("open_state")))
+
+# ===== v53.0: 期权卖方(降波) =====
+print("\n== 期权卖方 v53.0 ==")
+from main import calc_seller, OPTION_MODES  # noqa: E402
+
+check("期权类模式含 seller(费率/乘数走期权口径)", "seller" in OPTION_MODES, str(OPTION_MODES))
+
+_s = calc_seller({"equity": 1000000, "code": "rb", "month": "2611", "strike": 3600,
+                  "delta": "-0.28", "entry": 95, "direction": "call",
+                  "risk_percent": 3, "tp_pct": 67, "sl_pct": 100})
+check("卖方: 可投入 = 权益 × 3% = 30000", _s["budget"] == 30000.0, _s["budget"])
+check("卖方: 每手权利金 = 报价 × 乘数 = 950", _s["premium_per_lot"] == 950.0, _s["premium_per_lot"])
+check("卖方: 手数 = 30000 ÷ 950 = 31 手", _s["max_lots"] == 31, _s["max_lots"])
+check("卖方: 止盈价 = 95 × (1-67%) = 31.35", abs(_s["tp_price"] - 31.35) < 1e-6, _s["tp_price"])
+check("卖方: 止损价 = 95 × (1+100%) = 190", abs(_s["sl_price"] - 190.0) < 1e-6, _s["sl_price"])
+check("卖方: 止盈赚 67% 权利金 / 止损亏 100%", _s["tp_profit"] == round(29450 * 0.67, 2)
+      and _s["sl_loss"] == 29450.0, "%s / %s" % (_s["tp_profit"], _s["sl_loss"]))
+check("卖方: 盈亏比 0.67", abs(_s["rr"] - 0.67) < 0.001, _s["rr"])
+check("卖方: 方向=卖看涨 → C, 合约代码 rb2611C3600",
+      _s["call_put"] == "C" and _s["contract_code"] == "rb2611C3600" and _s["direction_name"] == "做空·卖看涨",
+      _s["contract_code"])
+_s2 = calc_seller({"equity": 500000, "code": "rb", "month": "2611", "strike": 3400,
+                   "entry": 60, "direction": "put", "risk_percent": 3, "tp_pct": 50, "sl_pct": 80})
+check("卖方: 卖看跌 → P / 做多·卖看跌", _s2["call_put"] == "P" and _s2["direction_name"] == "做多·卖看跌",
+      _s2["direction_name"])
+check("卖方: 止盈 50% / 止损 80% 生效", abs(_s2["tp_price"] - 30.0) < 1e-6 and abs(_s2["sl_price"] - 108.0) < 1e-6,
+      "%s / %s" % (_s2["tp_price"], _s2["sl_price"]))
+check("卖方: 手数够 1 手才提示可开", _s2["enough_lots"] is True and _s2["max_lots"] >= 1, _s2["max_lots"])
+try:
+    calc_seller({"equity": 1000000, "code": "rb", "entry": 0})
+    check("卖方: 期权价格 0 被拒", False, "未拒绝")
+except ValueError:
+    check("卖方: 期权价格 0 被拒", True, "")
 
 # ===== v52.0: 账户权益日线(收盘价口径) =====
 print("\n== 账户K线 v52.0 ==")
