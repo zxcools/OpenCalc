@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5305            # 与 README 版本号 v53.5 对齐(数值比较用于单实例接管)
+APP_VERSION = 5306            # 与 README 版本号 v53.6 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -44,7 +44,7 @@ OPTIONS_RISK_RATIO = 0.03    # 期权默认开仓金额比例 3% (正常开仓)
 # v53.0: 期权卖方(降波) —— 止盈/止损都按「权利金报价」的百分比
 SELLER_TP_OPTIONS = (50, 67, 75)      # 止盈比例(%): 权利金跌到这个比例就平 (67 → 跌到 33%)
 SELLER_SL_OPTIONS = (50, 67, 80, 100)  # 止损比例(%): 权利金涨这么多就平 (67 → 1.67 倍 / 100 → 2 倍)
-SELLER_MARGIN_RATE = 16.0             # 参考保证金率(%), 只用于估算占用, 不参与手数计算
+SELLER_MARGIN_RATE = 16.0             # 保证金率(%): 仅在用户没填「每手保证金」时用于估算, 不参与手数计算
 OPTIONS_RISK_RATIO_TRAIL = 0.0075   # v51.07: 移动止损触发后开仓, 默认 0.75%
 OPTIONS_TP_MULTIPLES = (2, 3, 4, 6)    # 期权买方止盈目标价 = 当前期权价格 × N (v50.90: 2/4/8/16 → 2/3/4/6)
 # v51.07: 开仓状态 —— 正常开仓 / 移动止损触发后开仓(仓位更小、止盈目标更远)
@@ -1130,10 +1130,19 @@ def calc_seller(params):
     tp_profit = round(premium_total * tp_pct / 100.0, 2)  # 到止盈价平仓能赚的权利金
     sl_loss = round(premium_total * sl_pct / 100.0, 2)    # 到止损价平仓会亏的钱
 
-    # 参考保证金(估算, 按行权价 × 乘数 × 保证金率; 不含虚值抵扣, 偏保守)
+    # 每手保证金(v53.6): 以**用户手填**为准 —— 券商软件里能看到实际占用, 比公式估得准
+    #   只有没填时才退回估算(行权价 × 乘数 × 保证金率, 不含虚值抵扣)
     mr = params.get("margin_rate")
     margin_rate = _num(mr, "保证金率") if mr not in (None, "") else SELLER_MARGIN_RATE
-    margin_per_lot = round((strike or 0) * (opt_mult or 1) * margin_rate / 100.0, 2)
+    ml_in = params.get("margin_per_lot")
+    if ml_in not in (None, ""):
+        margin_per_lot = round(_num(ml_in, "每手保证金"), 2)
+        if margin_per_lot < 0:
+            raise ValueError("每手保证金不能为负")
+        margin_source = "manual"
+    else:
+        margin_per_lot = round((strike or 0) * (opt_mult or 1) * margin_rate / 100.0, 2)
+        margin_source = "est"
     margin_total = round(margin_per_lot * max_lots, 2)
 
     fees = calc_fees(contract["code"], "seller", entry, max_lots)
@@ -1170,6 +1179,7 @@ def calc_seller(params):
         "margin_rate": margin_rate,
         "margin_per_lot": margin_per_lot,
         "margin_total": margin_total,
+        "margin_source": margin_source,        # manual=手填 / est=公式估算
         # v53.5: 保证金占用占权益的比例 —— 前端拿它判断「超过 50% 提示风险较大」
         #   ⚠ 手数由权利金预算推出，保证金是另一回事，可能远超权益；这个比例就是给用户看的
         "equity": round(equity, 2),
@@ -2717,7 +2727,9 @@ def _db_ensure_schema(conn):
     _ensure_cols("trade_pool_snapshots", [("mode", "TEXT NOT NULL DEFAULT 'options'")])
     # v53.1: 期权卖方的止盈价/止损价（按开仓时算的存下来，详情持仓表直接显示）
     _ensure_cols("trade_records", [("tp_price", "REAL"), ("sl_price", "REAL"),
-                                   ("tp_pct", "REAL"), ("sl_pct", "REAL")])
+                                   ("tp_pct", "REAL"), ("sl_pct", "REAL"),
+                                   # v53.6: 每手保证金(手填) + 开仓时权益(算占权益的分母)
+                                   ("margin_per_lot", "REAL"), ("open_equity", "REAL")])
     _ensure_cols("trade_reviews", [
         ("mode", "TEXT NOT NULL DEFAULT 'options'"),
         ("batch", "TEXT"),        # v50.52: 复盘按 (标的, 批次) 归属, 不再按品种共享
@@ -3873,6 +3885,9 @@ def _trade_record_to_dict(r):
         # v53.4: 开仓时选的止盈/止损比例(卖方) —— 详情直接显示, 老记录没有就由价格反推
         "tp_pct": (r["tp_pct"] if "tp_pct" in r.keys() else None),
         "sl_pct": (r["sl_pct"] if "sl_pct" in r.keys() else None),
+        # v53.6: 卖方每手保证金 + 开仓时权益
+        "margin_per_lot": (r["margin_per_lot"] if "margin_per_lot" in r.keys() else None),
+        "open_equity": (r["open_equity"] if "open_equity" in r.keys() else None),
         "created_at": r["created_at"] or "",
         "updated_at": r["updated_at"] or "",
     }
@@ -4014,6 +4029,8 @@ def trade_upsert(payload):
         "tp_price", "sl_price",
         # v53.4: 以及这两个价是按多少比例算出来的
         "tp_pct", "sl_pct",
+        # v53.6: 每手保证金(手填) + 开仓时权益
+        "margin_per_lot", "open_equity",
     )
     payload["open_time"] = (payload.get("open_time") or "").strip()[:5]
     payload["close_time"] = (payload.get("close_time") or "").strip()[:5]
@@ -4043,13 +4060,14 @@ def trade_upsert(payload):
             payload["calc_json"] = _old["calc_json"]
     # ⚠ v50.61 同理: 编辑开仓(改合约号/手数/价格)不会传 IV → 保留原值, 免得一次普通编辑把 IV 抹掉
     # v53.1: 同理，编辑合约/手数时前端不会传 tp_price/sl_price → 别把原值抹成 NULL
-    if rec_id and any(payload.get(k) is None for k in ("tp_price", "sl_price", "tp_pct", "sl_pct")):
+    _keep_cols = ("tp_price", "sl_price", "tp_pct", "sl_pct", "margin_per_lot", "open_equity")
+    if rec_id and any(payload.get(k) is None for k in _keep_cols):
         _old_tp = db.execute(
-            "SELECT tp_price, sl_price, tp_pct, sl_pct FROM trade_records WHERE id=?", (rec_id,)
+            "SELECT " + ", ".join(_keep_cols) + " FROM trade_records WHERE id=?", (rec_id,)
         ).fetchone()
         if _old_tp is not None:
             # ⚠ 循环变量别叫 _k —— 上面平仓校验用的 `_k(c)` 是函数，覆盖了会 TypeError
-            for _fld in ("tp_price", "sl_price", "tp_pct", "sl_pct"):
+            for _fld in _keep_cols:
                 if payload.get(_fld) is None:
                     payload[_fld] = _old_tp[_fld]
     if rec_id and payload.get("iv") is None:
@@ -4425,6 +4443,8 @@ def _holdings_from_items(underlying, items, with_risk=False):
             "sl_price": x.get("sl_price"),
             "tp_pct": x.get("tp_pct"),              # v53.4
             "sl_pct": x.get("sl_pct"),
+            "margin_per_lot": x.get("margin_per_lot"),   # v53.6
+            "open_equity": x.get("open_equity"),
             "stop_each": x.get("init_stop"),
             # v50.80: 这笔开仓自己的保证金率(算占用资金用, 与 price_each 同粒度)
             "mr_each": (_calc_mr(x) if with_risk else None),
@@ -4483,6 +4503,8 @@ def _holdings_from_items(underlying, items, with_risk=False):
             "sl_price": next((o["sl_price"] for o in g["opens"] if o.get("sl_price") is not None), None),
             "tp_pct": next((o["tp_pct"] for o in g["opens"] if o.get("tp_pct") is not None), None),
             "sl_pct": next((o["sl_pct"] for o in g["opens"] if o.get("sl_pct") is not None), None),
+            "margin_per_lot": next((o["margin_per_lot"] for o in g["opens"] if o.get("margin_per_lot") is not None), None),
+            "open_equity": next((o["open_equity"] for o in g["opens"] if o.get("open_equity") is not None), None),
         }
         if with_risk:
             # 逐手累加「有止损那部分」的风险; 没设止损的手数单列(不能当成 0 风险)
@@ -4932,6 +4954,8 @@ _TRADE_IMPORT_COLS = (
     "open_state",
     # v53.4: 卖方止盈/止损价与比例(⚠ v53.1 加前两个字段时漏了这里 → 备份恢复后目标价全丢)
     "tp_price", "sl_price", "tp_pct", "sl_pct",
+    # v53.6: 卖方每手保证金 + 开仓时权益
+    "margin_per_lot", "open_equity",
 )
 
 
@@ -5088,6 +5112,8 @@ def trade_import_record(r):
         "sl_price": r.get("sl_price"),
         "tp_pct": r.get("tp_pct"),
         "sl_pct": r.get("sl_pct"),
+        "margin_per_lot": r.get("margin_per_lot"),
+        "open_equity": r.get("open_equity"),
     }
     db = _fund_db()
     if row["id"] is None:
@@ -6389,7 +6415,8 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 #tdCalcCard:empty,
 #tdDualTargets:empty,
 #tdTpTargets:empty,
-#tdSellTargets:empty{display:none}
+#tdSellTargets:empty,
+#tdSellerMargin:empty{display:none}
 /* v53.0: 计算器显隐 —— 不勾的模式直接不占位 */
 .modes .mode.off{display:none}
 .tp-sec{margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--sub);letter-spacing:.3px}
@@ -7420,12 +7447,18 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
               <input id="entryS" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00"></div>
             <div><span class="k">每手权利金<span class="u">自动</span></span>
               <input id="optPremiumS" type="number" min="0" step="any" inputmode="decimal" placeholder="自动算"></div>
+            <div><span class="k">每手保证金<span class="u">元 · 手填</span></span>
+              <input id="marginPerLotS" type="number" min="0" step="any" inputmode="decimal"
+                     placeholder="按券商填" title="券商软件里的「每手保证金」。不填则按 行权价 × 乘数 × 16% 估算"></div>
+            <div><span class="k">占用权益<span class="u">自动</span></span>
+              <input id="marginPctS" type="text" readonly placeholder="测算后显示"
+                     title="占用保证金 ÷ 总权益；超过 50% 会标橙提醒"></div>
           </div>
           <div class="dual-leg-hint" id="entrySHint"></div>
         </div>
         <div class="tip">卖方是<b>收</b>权利金，手数 = 可投入金额 ÷ 每手权利金（= 期权价格 × 乘数）。
           <b>止盈价 / 止损价都是权利金报价</b>：止盈 67% → 权利金跌到 33% 就平；止损 100% → 涨到 2 倍就平。
-          保证金只做参考估算（行权价 × 乘数 × 16%），实际以券商为准。</div>
+          <b>每手保证金按券商实际值填</b>（不填才用 行权价 × 乘数 × 16% 估），占用超过权益一半会提醒。</div>
       </div>
 
       <div id="addonFields" class="hidden">
@@ -7613,7 +7646,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
           <div class="dcell"><span class="k">方向</span><span class="v" id="rDirS">—</span></div>
           <div class="dcell"><span class="k">每手权利金</span><span class="v" id="rPerLotS">—</span></div>
           <div class="dcell"><span class="k">盈亏比</span><span class="v" id="rRrS">—</span></div>
-          <div class="dcell"><span class="k" title="估算: 行权价 × 乘数 × 保证金率, 不含虚值抵扣">参考保证金</span><span class="v" id="rMarginS">—</span></div>
+          <div class="dcell"><span class="k" title="每手保证金（你填的值）× 建议手数；没填才按 行权价 × 乘数 × 16% 估">占用保证金</span><span class="v" id="rMarginS">—</span></div>
         </div>
         <!-- v53.2: 止盈/止损独立成块（跟买方「阶梯止盈」一样的分量），两个价位一眼看到 -->
         <div id="rTargetsS" class="anim" style="margin-top:16px"></div>
@@ -7905,6 +7938,8 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
             <div class="dual-only" id="tdDualTargets" style="margin:0 0 14px"></div>
             <!-- v50.85: 期权买方(单腿)止盈目标价 —— 按当前持仓的期权价格现算(持仓汇总上方) -->
             <div class="opt-only" id="tdTpTargets" style="margin:0 0 14px"></div>
+            <!-- v53.6: 期权卖方 占用保证金 / 占权益 -->
+            <div class="sell-only" id="tdSellerMargin" style="margin:0 0 12px"></div>
             <!-- v53.3: 期权卖方 止盈/止损价位 —— 从持仓表里拿出来, 和计算器同一套大卡 -->
             <div class="sell-only" id="tdSellTargets" style="margin:0 0 14px"></div>
             <h3 style="font-size:13px;margin:6px 0 8px;color:var(--accent2)">当前持仓(按合约汇总, 仅算未平仓部分)</h3>
@@ -8377,7 +8412,8 @@ function clearPrices(which){
     updateEntryOUI();
   } else if (which === 'S'){
     // v53.0 期权卖方: 换品种连期权参数一起清（旧行权价/报价拿去算会拼出错误合约）
-    ['optMonthS','optStrikeS','optDeltaS','entryS','optPremiumS'].forEach(id=>{
+    // v53.6: 每手保证金/占权益也要清 —— 旧品种的保证金当成新品种的会算错占用
+    ['optMonthS','optStrikeS','optDeltaS','entryS','optPremiumS','marginPerLotS','marginPctS'].forEach(id=>{
       const el = $(id); if (el) el.value='';
     });
     updateSellerUI();
@@ -9099,6 +9135,8 @@ async function addSellerToTradeRecord(){
     sl_price: d.sl_price,
     tp_pct: d.tp_pct,                        // v53.4: 把比例一起存下来(详情直接显示, 不再反推)
     sl_pct: d.sl_pct,
+    margin_per_lot: d.margin_per_lot,        // v53.6: 每手保证金(手填或估算), 详情页算占用
+    open_equity: d.equity,                   // v53.6: 开仓时权益 —— 算「占权益多少」的分母
     note: '来自开仓计算器 · 期权卖方 ' + d.contract + (d.month ? ' ' + d.month : '')
           + ' ' + d.direction_name + ' 行权价 ' + (d.strike_fmt || '—')
           + ' @' + fmtTrim(d.entry_price) + ' 止盈 ' + fmtTrim(d.tp_price) + ' / 止损 ' + fmtTrim(d.sl_price),
@@ -9765,18 +9803,20 @@ function updateEntrySHint(){
   } else {
     line1 = '填期权价格后自动算每手权利金（= 报价 × 合约乘数 ' + m + '）';
   }
-  // v53.5: 每手保证金 = 行权价 × 乘数 × 保证金率（估算，不含虚值抵扣）
+  // v53.6: 每手保证金以手填为准，这里只标注「填了 / 没填用估算」
+  const mlIn = parseFloat(($('marginPerLotS') || {}).value) || 0;
+  const estPerLot = strike > 0 ? (strike * m * mrPct / 100) : 0;
   let line2;
-  if (strike > 0){
-    const mg = strike * m * mrPct / 100;
-    line2 = '每手保证金 ≈ <b>' + fmtTrim(strike) + '</b> × <b>' + m + '</b> × <b>' + mrPct + '%</b> = <b>'
-      + fmtMoney(mg) + '</b>（下单占用）';
+  if (mlIn > 0){
+    line2 = '每手保证金 <b>' + fmtMoney(mlIn) + '</b>（手填）'
+      + (estPerLot > 0 ? '，按 16% 估算为 ' + fmtMoney(estPerLot) : '');
+  } else if (estPerLot > 0){
+    line2 = '每手保证金未填 → 暂按 <b>' + fmtMoney(estPerLot) + '</b> 估（行权价 × ' + m + ' × ' + mrPct + '%），建议照券商填实际值';
   } else {
-    line2 = '每手保证金：填行权价后自动算（行权价 × 乘数 × ' + mrPct + '%）';
+    line2 = '每手保证金：填「每手保证金」或填行权价后按 ' + mrPct + '% 估算';
   }
   h.innerHTML = line1 + '<br>' + line2;
-  // 估算口径放进 title，正文不再挤成两行
-  h.title = '每手保证金 = 行权价 × 期权乘数 × 保证金率 ' + mrPct + '%，为估算值（不含虚值抵扣），实际占用以券商为准';
+  h.title = '每手保证金请按券商软件里的实际值填；不填则按 行权价 × 期权乘数 × 保证金率 ' + mrPct + '% 估算（不含虚值抵扣）';
 }
 
 function calcSeller(){
@@ -9804,7 +9844,8 @@ function calcSeller(){
       entry: price,
       risk_percent: ($('riskAmountS') && $('riskAmountS').value) ? parseFloat($('riskAmountS').value) : 3,
       tp_pct: parseFloat(($('tpPctS') || {}).value) || 67,
-      sl_pct: parseFloat(($('slPctS') || {}).value) || 100
+      sl_pct: parseFloat(($('slPctS') || {}).value) || 100,
+      margin_per_lot: ($('marginPerLotS') && $('marginPerLotS').value) || ''   // v53.6: 手填优先
     })})
     .then(r=>r.json()).then(d=>{
       if(!d.ok){ showError(d.error||'计算失败'); return; }
@@ -9864,7 +9905,8 @@ function renderS(d){
       mgEl.innerHTML = '<span style="display:block">' + fmtMoney(d.margin_total) + '</span>'
         + '<span style="display:block;font-size:11px;font-weight:400;line-height:1.4;color:'
         + (d.margin_over_half ? '#ffb450' : 'var(--sub)') + '">每手 ' + fmtMoney(d.margin_per_lot)
-        + (pct > 0 ? ' · 占权益 ' + pct.toFixed(0) + '%' : '') + '</span>';
+        + (d.margin_source === 'est' ? '（估）' : '')
+        + (pct > 0 ? ' · 占权益 ' + pct.toFixed(1) + '%' : '') + '</span>';
       mgEl.style.color = d.margin_over_half ? '#ffb450' : '';
       mgEl.title = d.margin_over_half
         ? '按 ' + d.max_lots + ' 手开仓，占用保证金已达权益的 ' + pct.toFixed(0) + '%（超过 50%）'
@@ -9874,6 +9916,18 @@ function renderS(d){
       mgEl.style.color = '';
       mgEl.title = '';
     }
+  }
+
+  // v53.6: 参数区「占用权益」只读框
+  const pctEl = $('marginPctS');
+  if (pctEl){
+    const pct = Number(d.margin_pct || 0);
+    pctEl.value = d.margin_total > 0 ? (pct.toFixed(1) + '%') : '';
+    pctEl.style.color = d.margin_over_half ? '#ffb450' : '';
+    pctEl.title = d.margin_total > 0
+      ? ('占用保证金 ' + fmtMoney(d.margin_total) + ' ÷ 权益 ' + fmtMoney(d.equity) + ' = ' + pct.toFixed(1) + '%'
+         + (d.margin_over_half ? '（超过 50%）' : ''))
+      : '';
   }
 
   const badge = $('rIvBadgeS');
@@ -9903,7 +9957,7 @@ function renderS(d){
         + '，已达权益的 ' + Number(d.margin_pct || 0).toFixed(0) + '%（超过 50%）—— 风险较大，'
         + '建议减到 ' + Math.max(1, Math.floor(d.equity * 0.5 / (d.margin_per_lot || 1))) + ' 手以内，或换保证金更低的合约。');
     } else if (d.margin_total > d.budget){
-      msgs.push('参考保证金 ' + fmtMoney(d.margin_total) + ' 超过可投入金额 ' + fmtMoney(d.budget)
+      msgs.push('占用保证金 ' + fmtMoney(d.margin_total) + ' 超过可投入金额 ' + fmtMoney(d.budget)
         + '，下单前请核对账户可用资金。');
     }
     if (msgs.length){ warn.className = 'warnbox'; warn.innerHTML = msgs.map(m => '⚠ ' + escHtml(m)).join('<br>'); }
@@ -9941,6 +9995,12 @@ function renderS(d){
   });
   const rk = $('riskAmountS');
   if (rk) rk.addEventListener('change', () => { if (curMode === 'seller') calcSeller(); });
+  // v53.6: 每手保证金（手填）—— 改完立刻重算，顺带刷新那行说明
+  const mlEl = $('marginPerLotS');
+  if (mlEl) mlEl.addEventListener('input', () => {
+    updateEntrySHint();
+    if (curMode === 'seller') calcSeller();
+  });
 })();
 
 function calcOptions(){
@@ -10451,6 +10511,7 @@ function saveCurrentPlan(){
       code: cdS.code, contract: cdS.name, month: monthS, dir: sellerDir,
       strike: rawValS('optStrikeS'), delta: rawValS('optDeltaS'), entry: rawValS('entryS'),
       tpPct: rawValS('tpPctS') || '67', slPct: rawValS('slPctS') || '100',
+      marginPerLot: rawValS('marginPerLotS') || '',        // v53.6: 手填的每手保证金跟着方案走
       riskPct: String($('riskAmountS').value || '3'),
       eqWan: rawValS('equity'),
       tpPrice: (lastCalcS && lastCalcS.tp_price) ? String(lastCalcS.tp_price) : '',
@@ -10573,6 +10634,7 @@ function recallPlan(p){
     if ($('entryS')) $('entryS').value = p.entry || '';
     if ($('tpPctS') && p.tpPct) $('tpPctS').value = p.tpPct;
     if ($('slPctS') && p.slPct) $('slPctS').value = p.slPct;
+    if ($('marginPerLotS')) $('marginPerLotS').value = p.marginPerLot || '';   // v53.6
     const wantS = Number(p.riskPct);
     if (RISK_OPTS.indexOf(wantS) >= 0 && $('riskAmountS')) $('riskAmountS').value = String(wantS);
     if (p.eqWan){
@@ -11950,6 +12012,48 @@ const TradeUI = {
       + '（正数=仍有风险；0 或负数=已无风险）</div>';
   },
 
+  /* v53.6: 期权卖方 —— 占用保证金 + 占权益
+     数据来自开仓记录上的 margin_per_lot（手填的每手保证金）与 open_equity（开仓时权益）
+     ⚠ 保证金按「当前剩余手数」乘，平掉一部分后自动变小；全平了就不显示
+     老记录没这两个字段 → 整块不显示（不猜） */
+  renderSellMargin(d){
+    const box = $('tdSellerMargin');
+    if (!box) return;
+    if (this.mode !== 'seller' || !d || !d.holdings || !d.holdings.length){ box.innerHTML = ''; return; }
+    const list = d.holdings.filter(h => (h.margin_per_lot || 0) > 0 && (h.qty || 0) > 0);
+    if (!list.length){ box.innerHTML = ''; return; }
+
+    const money = v => '¥' + Number(v || 0).toLocaleString('en-US', {maximumFractionDigits: 0});
+    const total = list.reduce((a, h) => a + Number(h.margin_per_lot) * Number(h.qty), 0);
+    const qty = list.reduce((a, h) => a + Number(h.qty), 0);
+    // 分母：开仓时权益（多条取最大的那条，同一批开仓基本一致）
+    const eq = list.reduce((a, h) => Math.max(a, Number(h.open_equity) || 0), 0);
+    const pct = eq > 0 ? (total / eq * 100) : 0;
+    const over = eq > 0 && pct > 50;
+
+    const perLot = list.length === 1
+      ? money(list[0].margin_per_lot)
+      : (money(list[0].margin_per_lot) + ' 起');
+
+    box.innerHTML = '<div class="risk-strip">'
+      + '<div class="rs-main"><span class="k">占用保证金</span>'
+      + '<b class="v' + (over ? ' warn' : '') + '">' + money(total) + '</b>'
+      + '<span class="sub">' + qty + ' 手 · 每手 ' + perLot + '</span></div>'
+      + '<div class="rs-cell"><span class="k">占开仓时权益</span><b'
+      + (over ? ' style="color:#ffb450"' : '') + '>'
+      + (eq > 0 ? pct.toFixed(1) + '%' : '—') + '</b></div>'
+      + '<div class="rs-cell"><span class="k">开仓时权益</span><b>'
+      + (eq > 0 ? money(eq) : '未记录') + '</b></div>'
+      + '<div class="rs-cell"><span class="k">每手保证金</span><b>' + perLot + '</b></div>'
+      + '</div>';
+    if (over){
+      box.innerHTML += '<div class="tip" style="margin-top:6px;color:#ffb450">⚠ 占用保证金已超过权益的 50%（'
+        + pct.toFixed(0) + '%）—— 卖方是收租不是扛单，留足保证金比多开几手重要。</div>';
+    } else if (eq <= 0){
+      box.innerHTML += '<div class="tip" style="margin-top:6px">这条记录没存开仓时权益，算不出占比（重新开仓即可记上）。</div>';
+    }
+  },
+
   /* v53.3: 期权卖方 —— 止盈 / 止损价位
      从「当前持仓」表里拿出来, 用和计算器完全一样的 `🎯 标题 + 两张并排大卡` 呈现:
        止盈卡(红) / 止损卡(绿), 价格大字 + 到价金额
@@ -12294,6 +12398,7 @@ const TradeUI = {
     this.renderCalcCard(d);        // 期货: 顶部测算结果卡
     this.renderDualTargets(d);     // v50.63: 双买: 持仓汇总上方的止盈价测算
     this.renderOptTargets(d);      // v50.85: 期权买方: 持仓汇总上方的止盈目标价位
+    this.renderSellMargin(d);      // v53.6: 期权卖方: 占用保证金 / 占权益
     this.renderSellTargets(d);     // v53.3: 期权卖方: 止盈/止损价位(两张并排大卡)
     this.renderRiskStrip(d);       // v51.11: 期权买方: 当前剩余风险 = 已平仓权利金 − 持仓权利金
     this.loadReviews();            // 底部复盘笔记(两个模式都有)

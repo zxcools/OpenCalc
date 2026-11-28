@@ -2821,6 +2821,49 @@ _equity = 1000000.0
 check("卖方(v53.5): margin_pct = margin_total ÷ equity × 100",
       abs(_mg2["margin_pct"] - round(_mg2["margin_total"] / _mg2["equity"] * 100, 2)) < 1e-9,
       _mg2["margin_pct"])
+
+# ---- v53.6: 每手保证金由用户手填（估算只做兜底）----
+_man = calc_seller({"equity": 1200000, "code": "cu", "month": "2703", "strike": 90000,
+                    "entry": 168, "direction": "call", "risk_percent": 3,
+                    "margin_per_lot": 65000})
+check("卖方(v53.6): 手填每手保证金 65000 → 直接用，不走估算",
+      _man["margin_per_lot"] == 65000.0 and _man["margin_source"] == "manual",
+      "%s / %s" % (_man["margin_per_lot"], _man["margin_source"]))
+check("卖方(v53.6): 占用保证金 = 手填 × 手数（35 × 65000 = 2,275,000）",
+      _man["margin_total"] == round(_man["max_lots"] * 65000.0, 2), _man["margin_total"])
+check("卖方(v53.6): 没填每手保证金 → 退回估算并标记 est",
+      _mg2["margin_source"] == "est" and _mg2["margin_per_lot"] == 72000.0,
+      "%s / %s" % (_mg2["margin_source"], _mg2["margin_per_lot"]))
+try:
+    calc_seller({"equity": 1200000, "code": "cu", "strike": 90000, "entry": 168,
+                 "margin_per_lot": -1})
+    check("卖方(v53.6): 负数保证金被拒", False, "未拒绝")
+except ValueError:
+    check("卖方(v53.6): 负数保证金被拒", True, "")
+
+# 记录里存 每手保证金 + 开仓权益
+_mg_id = trade_upsert({
+    "underlying": "e2ev536", "contract": "e2ev536C3600", "op_type": "open", "direction": "sell",
+    "qty": 4, "open_price": 100, "premium": 4000, "mode": "seller",
+    "open_date": "2026-11-28", "open_time": "20:30", "batch": "v536test",
+    "tp_price": 33, "sl_price": 167, "tp_pct": 67, "sl_pct": 67,
+    "margin_per_lot": 72000, "open_equity": 1200000,
+})
+_mg_rec = trade_get(_mg_id)
+check("卖方(v53.6): 记录存下每手保证金与开仓权益",
+      _mg_rec and _mg_rec["margin_per_lot"] == 72000 and _mg_rec["open_equity"] == 1200000,
+      "%s / %s" % (_mg_rec and _mg_rec["margin_per_lot"], _mg_rec and _mg_rec["open_equity"]))
+trade_upsert({"id": _mg_id, "underlying": "e2ev536", "contract": "e2ev536C3600",
+              "op_type": "open", "direction": "sell", "qty": 2, "open_price": 100,
+              "premium": 2000, "mode": "seller", "open_date": "2026-11-28", "batch": "v536test"})
+_mg_rec2 = trade_get(_mg_id)
+check("卖方(v53.6): 平掉一半改手数，保证金/权益不被抹掉",
+      _mg_rec2["qty"] == 2 and _mg_rec2["margin_per_lot"] == 72000 and _mg_rec2["open_equity"] == 1200000,
+      "qty=%s ml=%s eq=%s" % (_mg_rec2["qty"], _mg_rec2["margin_per_lot"], _mg_rec2["open_equity"]))
+check("卖方(v53.6): 备份导入列含 每手保证金/开仓权益",
+      all(c in _TRADE_IMPORT_COLS for c in ("margin_per_lot", "open_equity")),
+      str([c for c in ("margin_per_lot", "open_equity") if c not in _TRADE_IMPORT_COLS]))
+trade_delete(_mg_id)
 trade_delete(_ts_id)
 
 # ===== v52.0: 账户权益日线(收盘价口径) =====
