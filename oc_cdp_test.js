@@ -2046,8 +2046,9 @@ async function main() {
   check('价格步进(v50.57): 换品种后 step 跟着变(不是写死的)',
         String(v57.stepRb) === String(v57.rbTick) && String(v57.stepLc) !== String(v57.stepRb),
         'rb step=' + v57.stepRb + '(tick=' + v57.rbTick + ')');
-  check('最近方案(v50.57): 快照含两个模式, 恢复后原样写回',
-        v57.snapF === 1 && v57.snapO === 1 && v57.restored === 2
+  // v53.1: 快照多了 seller 一份，总恢复条数 >= 2（期货+期权各 1，卖方有方案还会再加）
+  check('最近方案(v50.57): 快照含各模式, 恢复后原样写回',
+        v57.snapF === 1 && v57.snapO === 1 && v57.restored >= 2
         && v57.backF === '测试方案A' && v57.backO === '期权方案B', v57Run);
 
   // ===== v50.58: 最近方案支持删除 =====

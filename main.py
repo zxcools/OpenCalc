@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5300            # 与 README 版本号 v53.0 对齐(数值比较用于单实例接管)
+APP_VERSION = 5301            # 与 README 版本号 v53.1 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -2399,6 +2399,8 @@ def get_settings():
         "frequent_options": s.get("frequent_options") or [],
         # v51.09: 期权双买的自选单独一份(以前与期权买方共用 frequent_options)
         "frequent_dual": s.get("frequent_dual") or [],
+        # v53.1: 期权卖方的自选单独一份（之前 FAV_KEYS 没 S → 加到期货自选里去了）
+        "frequent_seller": s.get("frequent_seller") or [],
     }
 
 
@@ -2430,7 +2432,7 @@ def save_settings(patch):
         if fv not in _opts:
             raise ValueError("风险额度只支持 %s" % " / ".join("%g" % x for x in _opts))
         s[_k] = fv
-    for k in ("frequent_futures", "frequent_options", "frequent_dual"):
+    for k in ("frequent_futures", "frequent_options", "frequent_dual", "frequent_seller"):
         if k in patch:
             v = patch[k]
             s[k] = list(v) if v else []
@@ -2708,6 +2710,8 @@ def _db_ensure_schema(conn):
     _ensure_cols("equity_daily", [("pos_cost", "REAL")])
     _ensure_cols("records", [("pos_cost", "REAL")])
     _ensure_cols("trade_pool_snapshots", [("mode", "TEXT NOT NULL DEFAULT 'options'")])
+    # v53.1: 期权卖方的止盈价/止损价（按开仓时算的存下来，详情持仓表直接显示）
+    _ensure_cols("trade_records", [("tp_price", "REAL"), ("sl_price", "REAL")])
     _ensure_cols("trade_reviews", [
         ("mode", "TEXT NOT NULL DEFAULT 'options'"),
         ("batch", "TEXT"),        # v50.52: 复盘按 (标的, 批次) 归属, 不再按品种共享
@@ -3857,6 +3861,9 @@ def _trade_record_to_dict(r):
         "close_reason": ((r["close_reason"] if "close_reason" in r.keys() else "") or ""),
         # v51.07: 开仓状态原样带出('' = 没记/平仓行; 消费方用 norm_open_state 兜底成 normal)
         "open_state": ((r["open_state"] if "open_state" in r.keys() else "") or ""),
+        # v53.1: 卖方止盈/止损价（期权报价口径，开仓时算好存下来）
+        "tp_price": (r["tp_price"] if "tp_price" in r.keys() else None),
+        "sl_price": (r["sl_price"] if "sl_price" in r.keys() else None),
         "created_at": r["created_at"] or "",
         "updated_at": r["updated_at"] or "",
     }
@@ -3994,6 +4001,8 @@ def trade_upsert(payload):
         "close_reason",
         # v51.07: 开仓状态(期权买方) —— 决定默认风险额度与阶段止盈倍数
         "open_state",
+        # v53.1: 期权卖方的止盈/止损价（其他模式留空）
+        "tp_price", "sl_price",
     )
     payload["open_time"] = (payload.get("open_time") or "").strip()[:5]
     payload["close_time"] = (payload.get("close_time") or "").strip()[:5]
@@ -4022,6 +4031,14 @@ def trade_upsert(payload):
         if _old is not None and _old["calc_json"]:
             payload["calc_json"] = _old["calc_json"]
     # ⚠ v50.61 同理: 编辑开仓(改合约号/手数/价格)不会传 IV → 保留原值, 免得一次普通编辑把 IV 抹掉
+    # v53.1: 同理，编辑合约/手数时前端不会传 tp_price/sl_price → 别把原值抹成 NULL
+    if rec_id and (payload.get("tp_price") is None or payload.get("sl_price") is None):
+        _old_tp = db.execute("SELECT tp_price, sl_price FROM trade_records WHERE id=?", (rec_id,)).fetchone()
+        if _old_tp is not None:
+            if payload.get("tp_price") is None:
+                payload["tp_price"] = _old_tp["tp_price"]
+            if payload.get("sl_price") is None:
+                payload["sl_price"] = _old_tp["sl_price"]
     if rec_id and payload.get("iv") is None:
         _old_iv = db.execute("SELECT iv, iv_pct FROM trade_records WHERE id=?", (rec_id,)).fetchone()
         if _old_iv is not None:
@@ -4391,6 +4408,8 @@ def _holdings_from_items(underlying, items, with_risk=False):
             "qty_left": qty,
             "price_each": (x["open_price"] or 0),
             "premium_each": (x["premium"] or 0) / qty if qty else 0,
+            "tp_price": x.get("tp_price"),          # v53.1
+            "sl_price": x.get("sl_price"),
             "stop_each": x.get("init_stop"),
             # v50.80: 这笔开仓自己的保证金率(算占用资金用, 与 price_each 同粒度)
             "mr_each": (_calc_mr(x) if with_risk else None),
@@ -4444,6 +4463,9 @@ def _holdings_from_items(underlying, items, with_risk=False):
             "premium": round(g["premium_left"], 2),
             "last_open_date": g["last_open_date"],
             "open_state": g.get("open_state") or "",   # v51.07
+            # v53.1: 取这批开仓里第一条带止盈/止损价的（卖方记录才有）
+            "tp_price": next((o["tp_price"] for o in g["opens"] if o.get("tp_price")), None),
+            "sl_price": next((o["sl_price"] for o in g["opens"] if o.get("sl_price")), None),
         }
         if with_risk:
             # 逐手累加「有止损那部分」的风险; 没设止损的手数单列(不能当成 0 风险)
@@ -5959,6 +5981,10 @@ select{cursor:pointer;appearance:none;
 .dseg button:hover{color:var(--text)}
 .dseg button[data-dir="long"].active{background:rgba(255,91,91,.16);color:#ff6b6b}
 .dseg button[data-dir="short"].active{background:rgba(70,214,234,.15);color:#46d6ea}
+/* v53.1: 期权卖方用的是 data-dir="call/put"（做空·卖看涨 / 做多·卖看跌）——
+   上面那两条只认 long/short，选中了完全没样式 */
+.dseg button[data-dir="call"].active{background:rgba(255,91,91,.16);color:#ff6b6b;box-shadow:inset 0 0 0 1px rgba(255,107,107,.45)}
+.dseg button[data-dir="put"].active{background:rgba(70,214,234,.15);color:#46d6ea;box-shadow:inset 0 0 0 1px rgba(70,214,234,.45)}
 [data-theme="light"] .dseg button[data-dir="long"].active{background:rgba(224,82,82,.14);color:#e05252}
 [data-theme="light"] .dseg button[data-dir="short"].active{background:rgba(14,159,200,.13);color:#0e9fc8}
 
@@ -6305,6 +6331,15 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 /* v50.99 侧边栏显示设置弹窗 */
 /* v53.0: 显示设置弹窗内容变长（页面 + 计算器两组）→ 限高滚动，别把底部按钮挤出屏幕 */
 #tabPrefsBg .modal{max-height:90vh;overflow-y:auto}
+/* v53.1: 两组并排 —— 之前上下排，12 个勾选项滚半天 */
+#tabPrefsBg .tp-wrap{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;align-items:start}
+@media (max-width:680px){#tabPrefsBg .tp-wrap{grid-template-columns:1fr}}
+#tabPrefsBg .tp-item{padding:9px 12px}
+/* v53.1: 卖方结果里的止盈/止损价 —— 价格加粗 + 涨跌百分比小徽标（跌绿涨红，与盘面一致） */
+.sell-px{font-weight:800}
+.sell-pct{display:inline-block;margin-left:7px;padding:1px 7px;border-radius:6px;font-size:11.5px;font-weight:700}
+.sell-pct.dn{background:rgba(46,204,143,.16);color:#4fd8a0}
+.sell-pct.up{background:rgba(255,107,107,.16);color:#ff8484}
 /* v53.0: 计算器显隐 —— 不勾的模式直接不占位 */
 .modes .mode.off{display:none}
 .tp-sec{margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--sub);letter-spacing:.3px}
@@ -6460,6 +6495,10 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 [data-tm="futures"] .dual-only,
 [data-tm="options"] .dual-only,
 [data-tm="seller"] .dual-only{display:none !important}
+/* v53.1: 止盈/止损列只在「期权卖方」显示 */
+[data-tm="futures"] .sell-only,
+[data-tm="options"] .sell-only,
+[data-tm="dual"] .sell-only{display:none !important}
 /* 复盘笔记 */
 .review-item{background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:9px 12px;margin-bottom:8px}
 .review-item .rv-t{font-size:11.5px;color:var(--sub);display:flex;align-items:center;gap:8px;margin-bottom:4px}
@@ -7817,7 +7856,9 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
               <table class="tbl trades-tbl">
                 <thead><tr>
                   <th>标的</th><th>合约代码</th><th class="opt-only">看涨看跌</th><th>方向</th>
-                  <th><span class="help-tip" data-tip="仅算未平仓部分(扣减已平仓后剩余的开仓手数)的加权均价, 不会受已平仓的开仓成本影响">开仓均价 ?</span></th><th>数量</th><th class="th-prem">权利金</th>
+                  <th><span class="help-tip" data-tip="仅算未平仓部分(扣减已平仓后剩余的开仓手数)的加权均价, 不会受已平仓的开仓成本影响">开仓均价 ?</span></th><th>数量</th>
+                  <th class="sell-only" title="开仓时算好的止盈价 / 止损价（期权报价口径），到这个价就去平仓">止盈 / 止损</th>
+                  <th class="th-prem">权利金</th>
                   <th class="opt-only" title="按交易所规则推算的期权到期日; ≤20 天标红(自然日)">剩余天数</th>
                 </tr></thead>
                 <tbody id="tdHoldings"></tbody>
@@ -8188,9 +8229,12 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
 
   <!-- v50.99 侧边栏显示设置 -->
   <div class="modalbg hidden" id="tabPrefsBg">
-    <div class="modal" style="width:min(430px,92vw)">
-      <h3><span class="dot"></span>☰ 侧边栏显示设置</h3>
-      <div class="tip">勾选要显示在左侧的页面。没勾的只是入口隐藏，<b>记录和数据照常保存</b>，随时勾回来即可。</div>
+    <div class="modal" style="width:min(880px,96vw)">
+      <h3><span class="dot"></span>☰ 显示设置</h3>
+      <div class="tip">左边是侧栏页面，右边是计算器模式。没勾的只是入口隐藏，<b>记录和数据照常保存</b>，随时勾回来即可。</div>
+      <div class="tp-wrap">
+      <div class="tp-col">
+      <div class="tp-sec" style="margin-top:0">侧栏页面</div>
       <div class="tp-list" id="tpList">
         <label class="tp-item"><input type="checkbox" data-ptab="calc"><span class="tp-t">开仓计算</span><small>期货 · 期权</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="trades"><span class="tp-t">交易记录</span><small>期权买方</small></label>
@@ -8200,8 +8244,9 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
         <label class="tp-item"><input type="checkbox" data-ptab="funds"><span class="tp-t">资金曲线</span><small>多策略</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="equity"><span class="tp-t">账户K线</span><small>日线 · 月线</small></label>
       </div>
-      <div class="tp-sec">计算器显示</div>
-      <div class="tip" style="margin:0 0 8px">勾选要显示在「开仓计算」顶部的模式（不勾只是隐藏入口）。</div>
+      </div><!-- /tp-col -->
+      <div class="tp-col">
+      <div class="tp-sec" style="margin-top:0">计算器显示</div>
       <div class="tp-list" id="calcList">
         <label class="tp-item"><input type="checkbox" data-ctab="futures"><span class="tp-t">期货模式</span><small>保证金 · 盈亏比</small></label>
         <label class="tp-item"><input type="checkbox" data-ctab="options"><span class="tp-t">期权买方</span><small>权利金 · 单一方向</small></label>
@@ -8209,6 +8254,8 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
         <label class="tp-item"><input type="checkbox" data-ctab="seller"><span class="tp-t">期权卖方</span><small>降波收租</small></label>
         <label class="tp-item"><input type="checkbox" data-ctab="addon"><span class="tp-t">加仓计算</span><small>软止损 · 执行线</small></label>
       </div>
+      </div><!-- /tp-col -->
+      </div><!-- /tp-wrap -->
       <div class="modal-actions">
         <button class="btn ghost" id="tpAll">全选</button>
         <button class="btn ghost" id="tpCancel">取消</button>
@@ -8372,7 +8419,7 @@ function updateRiskHint(mode){
   const budget = eq * p / 100;
   hint.innerHTML = '预算 = 权益 × ' + p + '% = <b style="color:var(--accent)">¥' + budget.toLocaleString('en-US', {maximumFractionDigits:2}) + '</b>';
 }
-let settingsCache = {futures_default_equity:null, options_default_equity:null, futures_risk_pct:null, options_risk_pct:null, frequent_futures:[], frequent_options:[], frequent_dual:[]};
+let settingsCache = {futures_default_equity:null, options_default_equity:null, futures_risk_pct:null, options_risk_pct:null, frequent_futures:[], frequent_options:[], frequent_dual:[], frequent_seller:[]};
 /* 期货/期权各自的当前权益输入值(万元, null=未填过) — 两模式互不影响 */
 let equityByMode = {futures:null, options:null, dual:null, seller:null};
 /* 取某模式的默认权益(元) */
@@ -8492,8 +8539,10 @@ function bindWanEquity(){
 }
 
 /* 搜索 + 自选(v51.09): 输入搜索 + 选标的; 「＋ 加入自选」写进左侧那一列, 三个模式各自一份 */
-const FAV_KEYS = {F: 'frequent_futures', O: 'frequent_options', D: 'frequent_dual'};
-const FAV_MODE_TXT = {F: '期货', O: '期权买方', D: '期权双买'};
+// v53.1: 加 S（期权卖方）—— 之前缺这个键，setMode('S') 直接 return，
+//   点「加入自选」会加进期货那份，看起来就是「点了没反应 / 自选串台」
+const FAV_KEYS = {F: 'frequent_futures', O: 'frequent_options', D: 'frequent_dual', S: 'frequent_seller'};
+const FAV_MODE_TXT = {F: '期货', O: '期权买方', D: '期权双买', S: '期权卖方'};
 const FAV = {
   mode: 'F',
   pickers: {},          // mKey -> pick(c), 由 initContractSearch 注册
@@ -8551,7 +8600,9 @@ function syncFavCol(tab){
   if (!col) return;
   const on = (tab === 'calc') && curMode !== 'addon';
   col.classList.toggle('hidden', !on);
-  if (on) FAV.setMode(curMode === 'futures' ? 'F' : (curMode === 'dual' ? 'D' : 'O'));
+  // v53.1: 卖方用自己那份自选
+  if (on) FAV.setMode(curMode === 'futures' ? 'F'
+    : (curMode === 'dual' ? 'D' : (curMode === 'seller' ? 'S' : 'O')));
 }
 
 /* 点自选条目 = 选中该标的(走与搜索点击同一条 pick 路径); 点 × 移除 */
@@ -8942,6 +8993,8 @@ async function addSellerToTradeRecord(){
     premium: Math.round(d.premium_per_lot * d.max_lots * 100) / 100,   // 收到的权利金
     open_delta: d.delta,
     open_state: 'normal',
+    tp_price: d.tp_price,                    // v53.1: 详情持仓表要显示
+    sl_price: d.sl_price,
     note: '来自开仓计算器 · 期权卖方 ' + d.contract + (d.month ? ' ' + d.month : '')
           + ' ' + d.direction_name + ' 行权价 ' + (d.strike_fmt || '—')
           + ' @' + fmtTrim(d.entry_price) + ' 止盈 ' + fmtTrim(d.tp_price) + ' / 止损 ' + fmtTrim(d.sl_price),
@@ -9658,10 +9711,15 @@ function renderS(d){
   $('rCodeS').textContent = d.contract_code || '—（填合约年月 + 行权价后自动拼出）';
   $('rDirS').textContent = d.direction_name;
   $('rPerLotS').textContent = fmtMoney(d.premium_per_lot);
-  $('rTpS').textContent = fmt(d.tp_price) + ' 元/' + u0 + '（跌 ' + d.tp_pct + '%）';
-  $('rSlS').textContent = fmt(d.sl_price) + ' 元/' + u0 + '（涨 ' + d.sl_pct + '%）';
-  $('rTpProfitS').textContent = '+' + fmtMoney(d.tp_profit);
-  $('rSlLossS').textContent = '-' + fmtMoney(d.sl_loss);
+  // v53.1: 价格加粗 + 涨跌幅做成小徽标（跌绿涨红），一眼能看出"权利金掉到多少就走"
+  $('rTpS').innerHTML = '<span class="sell-px">' + fmt(d.tp_price) + '</span>'
+    + '<span style="opacity:.65;font-size:12px"> 元/' + u0 + '</span>'
+    + '<span class="sell-pct dn">跌 ' + d.tp_pct + '%</span>';
+  $('rSlS').innerHTML = '<span class="sell-px">' + fmt(d.sl_price) + '</span>'
+    + '<span style="opacity:.65;font-size:12px"> 元/' + u0 + '</span>'
+    + '<span class="sell-pct up">涨 ' + d.sl_pct + '%</span>';
+  $('rTpProfitS').innerHTML = '<span class="sell-px">+' + fmtMoney(d.tp_profit) + '</span>';
+  $('rSlLossS').innerHTML = '<span class="sell-px">-' + fmtMoney(d.sl_loss) + '</span>';
   $('rRrS').textContent = d.rr ? d.rr.toFixed(2) : '—';
   $('rMarginS').textContent = d.margin_total > 0
     ? fmtMoney(d.margin_total) + '（每手 ' + fmtMoney(d.margin_per_lot) + '）' : '—';
@@ -9908,12 +9966,21 @@ const PLAN_KEY_O = 'oc_options_plans';   // 期权方案独立存储, 与期货�
 const PLAN_MAX_O = 10;
 const PLAN_KEY_D = 'oc_dual_plans';      // v50.59: 期权双买方案
 const PLAN_MAX_D = 10;
+const PLAN_KEY_S = 'oc_seller_plans';    // v53.1: 期权卖方方案（之前没这个键 → 卖方页显示的是期货方案）
+const PLAN_MAX_S = 10;
 let planList = [];
 let planListO = [];
 let planListD = [];
+let planListS = [];
 /* 当前模式对应的方案列表与上限 */
-function activePlans(){ return curMode === 'options' ? planListO : (curMode === 'dual' ? planListD : planList); }
-function activePlanMax(){ return curMode === 'options' ? PLAN_MAX_O : (curMode === 'dual' ? PLAN_MAX_D : PLAN_MAX); }
+function activePlans(){
+  return curMode === 'options' ? planListO
+    : (curMode === 'dual' ? planListD : (curMode === 'seller' ? planListS : planList));
+}
+function activePlanMax(){
+  return curMode === 'options' ? PLAN_MAX_O
+    : (curMode === 'dual' ? PLAN_MAX_D : (curMode === 'seller' ? PLAN_MAX_S : PLAN_MAX));
+}
 function escHtml(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g,
     ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -9956,6 +10023,8 @@ function loadPlans(){
   catch(e){ planListO = []; }
   try { planListD = JSON.parse(localStorage.getItem(PLAN_KEY_D) || '[]') || []; }
   catch(e){ planListD = []; }
+  try { planListS = JSON.parse(localStorage.getItem(PLAN_KEY_S) || '[]') || []; }   // v53.1
+  catch(e){ planListS = []; }
 }
 function persistPlans(){
   const save = (list, key, mx) => {
@@ -9964,6 +10033,7 @@ function persistPlans(){
   };
   if (curMode === 'options')   save(planListO, PLAN_KEY_O, PLAN_MAX_O);
   else if (curMode === 'dual') save(planListD, PLAN_KEY_D, PLAN_MAX_D);
+  else if (curMode === 'seller') save(planListS, PLAN_KEY_S, PLAN_MAX_S);
   else                         save(planList,  PLAN_KEY,   PLAN_MAX);
   renderPlans();
 }
@@ -9988,6 +10058,7 @@ function plansSnapshot(){
   };
   const okEq = v => /^\d*\.?\d*$/.test(String(v || '')) ? String(v) : '';
   return { futures: planList.slice(), options: planListO.slice(), dual: planListD.slice(),
+           seller: planListS.slice(),
            feeMode: (feeMode === 'off') ? 'off' : 'ex',
            curEquity: { futures: okEq(eqOf('futures')), options: okEq(eqOf('options')),
                         dual: okEq(eqOf('dual')) },
@@ -10000,7 +10071,7 @@ function plansRestore(pl){
   if (!pl || typeof pl !== 'object' || Array.isArray(pl)) return 0;
   let n = 0;
   [[PLAN_KEY, 'futures', PLAN_MAX], [PLAN_KEY_O, 'options', PLAN_MAX_O],
-   [PLAN_KEY_D, 'dual', PLAN_MAX_D]].forEach(([key, k, mx]) => {
+   [PLAN_KEY_D, 'dual', PLAN_MAX_D], [PLAN_KEY_S, 'seller', PLAN_MAX_S]].forEach(([key, k, mx]) => {
     const arr = Array.isArray(pl[k]) ? pl[k].filter(x => x && typeof x === 'object') : null;
     if (!arr || !arr.length) return;
     const cut = arr.slice(0, mx);
@@ -10128,14 +10199,17 @@ function renderPlans(){
   if (!box) return;
   const isOpt = curMode === 'options';
   const isDual = curMode === 'dual';
-  const modeTxt = isDual ? '期权双买' : (isOpt ? '期权买方' : '期货');
+  const isSeller = curMode === 'seller';
+  const modeTxt = isDual ? '期权双买' : (isOpt ? '期权买方' : (isSeller ? '期权卖方' : '期货'));
   $('recentPlans').classList.remove('hidden');          // 三种模式都显示
   const btn = $('btnSavePlan');
   if (btn) btn.title = isDual
     ? '把当前双买参数（标的/合约年月/两腿行权价·delta·权利金/风险额度/权益）保存为方案，点「调出」一键恢复并重算'
     : (isOpt
       ? '把当前期权参数（标的/开仓价(期权报价)/风险额度/权益）保存为方案，点「调出」一键恢复并重算'
-      : '把当前开仓参数（标的/方向/价格/保证金率/风险额度/权益）保存为方案，点「调出」一键恢复并重算');
+      : (isSeller
+        ? '把当前卖方参数（标的/方向/行权价/报价/止盈止损比例/风险额度/权益）保存为方案'
+        : '把当前开仓参数（标的/方向/价格/保证金率/风险额度/权益）保存为方案，点「调出」一键恢复并重算'));
   const list = activePlans();
   const maxN = activePlanMax();
   if (!list.length){
@@ -10144,6 +10218,17 @@ function renderPlans(){
     return;
   }
   box.innerHTML = list.map((p,i)=>{
+    if (isSeller){
+      const isPut = (p.dir === 'put');
+      return '<div class="plans-item" data-idx="' + i + '" title="点击调出: ' + escHtml(p.contract)
+        + ' ' + escHtml(p.month || '') + ' ' + (isPut ? '卖看跌 P' : '卖看涨 C') + escHtml(p.strike) + '">' +
+        '<span class="nm">' + escHtml(p.contract) + ' <span class="d ' + (isPut ? 'short' : 'long') + '">'
+          + (isPut ? '卖P' : '卖C') + '</span> ' + escHtml(p.month || '') + '</span>' +
+        '<span class="meta">行权 ' + escHtml(p.strike) + ' · 报价 ' + escHtml(p.entry)
+          + (p.tpPrice ? ' · 止盈 ' + escHtml(p.tpPrice) : '') + (p.slPrice ? ' / 止损 ' + escHtml(p.slPrice) : '')
+          + '</span>' +
+        '<span class="acts"><button class="btn xs ghost del" title="删除该方案">✕</button></span></div>';
+    }
     if (isDual){
       return '<div class="plans-item" data-idx="' + i + '" title="点击调出: ' + escHtml(p.contract)
         + ' ' + escHtml(p.month || '') + ' C' + escHtml(p.callStrike) + '/P' + escHtml(p.putStrike) + '">' +
@@ -10185,6 +10270,36 @@ function renderPlans(){
   }).join('');
 }
 function saveCurrentPlan(){
+  /* v53.1: 期权卖方方案（标的/方向/年月/行权价/delta/报价/止盈止损比例/风险额度/权益 + 当时算出的止盈止损价） */
+  if (curMode === 'seller'){
+    if (!selCode.S){ alert('请先选择开仓标的'); return; }
+    const rawValS = id => { const el = $(id); return el ? String(el.value || '').trim() : ''; };
+    const eqWanS = parseFloat($('equity').value);
+    const monthS = rawValS('optMonthS');
+    const strikeS = parseFloat(rawValS('optStrikeS'));
+    const priceS = parseFloat(rawValS('entryS'));
+    if (!(eqWanS > 0 && monthS && strikeS > 0 && priceS > 0)){
+      alert('请先完整填写：总权益、合约年月、行权价、期权价格，再保存方案');
+      return;
+    }
+    const cdS = CONTRACTS.find(x=>String(x.code).toLowerCase() === String(selCode.S).toLowerCase())
+      || {name: selCode.S, code: selCode.S};
+    const sigS = [String(cdS.code).toLowerCase(), monthS, strikeS, sellerDir].join('|');
+    planListS = planListS.filter(x =>
+      [String(x.code).toLowerCase(), x.month, parseFloat(x.strike), x.dir || 'call'].join('|') !== sigS);
+    planListS.unshift({
+      code: cdS.code, contract: cdS.name, month: monthS, dir: sellerDir,
+      strike: rawValS('optStrikeS'), delta: rawValS('optDeltaS'), entry: rawValS('entryS'),
+      tpPct: rawValS('tpPctS') || '67', slPct: rawValS('slPctS') || '100',
+      riskPct: String($('riskAmountS').value || '3'),
+      eqWan: rawValS('equity'),
+      tpPrice: (lastCalcS && lastCalcS.tp_price) ? String(lastCalcS.tp_price) : '',
+      slPrice: (lastCalcS && lastCalcS.sl_price) ? String(lastCalcS.sl_price) : '',
+      at: Date.now()
+    });
+    persistPlans();
+    return;
+  }
   /* ⚠ v50.68: 所有参数一律存**输入框里的原始字符串**, 不要再 fmtTrim。
      fmtTrim 是 toFixed(2) —— 会把 delta 0.3921 四舍五入成 0.39、把 tick=0.005 的国债价
      105.335 变成 105.34。用户要求「输入多少就是多少」, 所以原样留档、调出也原样回填。 */
@@ -10285,6 +10400,30 @@ function saveCurrentPlan(){
 function recallPlan(p){
   if (!p) return;
   const c = CONTRACTS.find(x=>x.code.toLowerCase() === String(p.code).toLowerCase());
+  if (curMode === 'seller'){                                    // v53.1
+    if (!c){ alert('当前品种表中找不到 ' + p.code + '，请重新搜索选择标的'); return; }
+    setMode('seller');
+    $('cSearchS').value = c.name + ' ' + c.code + ' · ' + c.exchange;
+    pickContract(c, 'S');
+    sellerDir = (p.dir === 'put') ? 'put' : 'call';
+    document.querySelectorAll('#dirSegS button').forEach(b=>b.classList.toggle('active', b.dataset.dir === sellerDir));
+    if ($('optMonthS')) $('optMonthS').value = p.month || '';
+    if ($('optStrikeS')) $('optStrikeS').value = p.strike || '';
+    if ($('optDeltaS')) $('optDeltaS').value = p.delta || '';
+    if ($('entryS')) $('entryS').value = p.entry || '';
+    if ($('tpPctS') && p.tpPct) $('tpPctS').value = p.tpPct;
+    if ($('slPctS') && p.slPct) $('slPctS').value = p.slPct;
+    const wantS = Number(p.riskPct);
+    if (RISK_OPTS.indexOf(wantS) >= 0 && $('riskAmountS')) $('riskAmountS').value = String(wantS);
+    if (p.eqWan){
+      equityByMode.seller = p.eqWan;
+      $('equity').value = p.eqWan;
+      bindWanEquity();
+    }
+    updateSellerUI();
+    onInput();
+    return;
+  }
   if (curMode === 'options'){
     if (!c){ alert('当前品种表中找不到 ' + p.code + '，请重新搜索选择标的'); return; }
     setMode('options');
@@ -10531,6 +10670,17 @@ const TradeUI = {
   },
 
   /* 方向文案: 期权 买入/卖出; 期货 多头/空头 */
+  /** v53.1: 卖方持仓的「止盈 / 止损」—— 没存过就显示 —（老记录/其他模式不给这个值） */
+  sellTargetsTxt(h){
+    const f = v => Number(v).toLocaleString('en-US', {maximumFractionDigits: 4});
+    const tp = (h.tp_price === null || h.tp_price === undefined) ? '' : f(h.tp_price);
+    const sl = (h.sl_price === null || h.sl_price === undefined) ? '' : f(h.sl_price);
+    if (!tp && !sl) return '<span style="color:var(--sub)">—</span>';
+    return '<span class="neg">' + (tp || '—') + '</span>'
+      + '<span style="color:var(--sub)"> / </span>'
+      + '<span class="pos">' + (sl || '—') + '</span>';
+  },
+
   dirTxt(d){
     if (this.mode === 'futures') return d === 'buy' ? '多头' : (d === 'sell' ? '空头' : '—');
     return d === 'buy' ? '买入' : (d === 'sell' ? '卖出' : '—');
@@ -11894,7 +12044,7 @@ const TradeUI = {
     // 持仓汇总
     const hb = $('tdHoldings');
     if (!d.holdings.length){
-      hb.innerHTML = '<tr><td colspan="' + (this.isFut() ? 6 : 8) + '" style="text-align:center;padding:14px;color:var(--sub)">当前无持仓(全部已平仓)</td></tr>';
+      hb.innerHTML = '<tr><td colspan="' + (this.isFut() ? 6 : (this.mode === 'seller' ? 9 : 8)) + '" style="text-align:center;padding:14px;color:var(--sub)">当前无持仓(全部已平仓)</td></tr>';
     } else {
       hb.innerHTML = d.holdings.map(h => `<tr>
         <td>${escHtml(this.underlyingText(h.underlying || d.underlying))}</td>
@@ -11903,6 +12053,7 @@ const TradeUI = {
         <td><span class="tag ${h.direction==='buy'?'buy':'sell'}">${this.dirTxt(h.direction)}</span></td>
         <td>${h.open_price.toLocaleString('en-US',{maximumFractionDigits:4})}</td>
         <td>${h.qty}</td>
+        <td class="sell-only">${this.sellTargetsTxt(h)}</td>
         <td>${h.premium.toLocaleString('en-US',{maximumFractionDigits:2})}</td>
         <td class="opt-only"><span class="dte" data-codes="${escHtml(h.contract)}"></span></td>
       </tr>`).join('');
