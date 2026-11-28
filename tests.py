@@ -2734,7 +2734,8 @@ check("开仓状态列(v51.13): 期权双买分组也留空", bool(_g113d) and _
 
 # ===== v53.0: 期权卖方(降波) =====
 print("\n== 期权卖方 v53.0 ==")
-from main import calc_seller, OPTION_MODES  # noqa: E402
+from main import calc_seller, OPTION_MODES, trade_upsert, trade_get, trade_delete  # noqa: E402
+from main import _TRADE_IMPORT_COLS  # noqa: E402
 
 check("期权类模式含 seller(费率/乘数走期权口径)", "seller" in OPTION_MODES, str(OPTION_MODES))
 
@@ -2764,6 +2765,39 @@ try:
     check("卖方: 期权价格 0 被拒", False, "未拒绝")
 except ValueError:
     check("卖方: 期权价格 0 被拒", True, "")
+
+# ---- v53.4: 止损 67% 档 + 比例随记录保存 ----
+_s3 = calc_seller({"equity": 1000000, "code": "rb", "month": "2611", "strike": 3600,
+                   "entry": 100, "direction": "call", "risk_percent": 3,
+                   "tp_pct": 67, "sl_pct": 67})
+check("卖方(v53.4): 止损 67% 档 → 止损价 = 报价 × 1.67 = 167",
+      abs(_s3["sl_price"] - 167.0) < 1e-6, _s3["sl_price"])
+check("卖方(v53.4): 止损 67% 时保本线在止盈价之上（止损价 > 开仓价）",
+      _s3["sl_price"] > _s3["entry_price"], "%s > %s" % (_s3["sl_price"], _s3["entry_price"]))
+
+# 比例要跟着记录走：存进去、读回来、备份带上
+_ts_id = trade_upsert({
+    "underlying": "e2ev534", "contract": "e2ev534C3600", "op_type": "open", "direction": "sell",
+    "qty": 2, "open_price": 100, "premium": 2000, "mode": "seller",
+    "open_date": "2026-11-28", "open_time": "14:00", "batch": "v534test",
+    "tp_price": 33, "sl_price": 167, "tp_pct": 67, "sl_pct": 67,
+})
+_ts_rec = trade_get(_ts_id)
+check("卖方(v53.4): 交易记录存下止盈/止损比例",
+      _ts_rec and _ts_rec["tp_pct"] == 67 and _ts_rec["sl_pct"] == 67,
+      "%s / %s" % (_ts_rec and _ts_rec["tp_pct"], _ts_rec and _ts_rec["sl_pct"]))
+trade_upsert({"id": _ts_id, "underlying": "e2ev534", "contract": "e2ev534C3600",
+              "op_type": "open", "direction": "sell", "qty": 3, "open_price": 100,
+              "premium": 3000, "mode": "seller", "open_date": "2026-11-28",
+              "batch": "v534test"})
+_ts_rec2 = trade_get(_ts_id)
+check("卖方(v53.4): 普通编辑(只改手数)不抹掉比例",
+      _ts_rec2["tp_pct"] == 67 and _ts_rec2["sl_pct"] == 67 and _ts_rec2["qty"] == 3,
+      "qty=%s tp_pct=%s" % (_ts_rec2["qty"], _ts_rec2["tp_pct"]))
+check("卖方(v53.4): 备份导入列含 止盈/止损 价与比例",
+      all(c in _TRADE_IMPORT_COLS for c in ("tp_price", "sl_price", "tp_pct", "sl_pct")),
+      str([c for c in ("tp_price", "sl_price", "tp_pct", "sl_pct") if c not in _TRADE_IMPORT_COLS]))
+trade_delete(_ts_id)
 
 # ===== v52.0: 账户权益日线(收盘价口径) =====
 print("\n== 账户K线 v52.0 ==")

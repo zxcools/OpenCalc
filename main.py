@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5303            # 与 README 版本号 v53.3 对齐(数值比较用于单实例接管)
+APP_VERSION = 5304            # 与 README 版本号 v53.4 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -43,7 +43,7 @@ OPTIONS_RISK_OPTIONS = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0]   # 期权风�
 OPTIONS_RISK_RATIO = 0.03    # 期权默认开仓金额比例 3% (正常开仓)
 # v53.0: 期权卖方(降波) —— 止盈/止损都按「权利金报价」的百分比
 SELLER_TP_OPTIONS = (50, 67, 75)      # 止盈比例(%): 权利金跌到这个比例就平 (67 → 跌到 33%)
-SELLER_SL_OPTIONS = (50, 80, 100)     # 止损比例(%): 权利金涨这么多就平 (100 → 涨到 2 倍)
+SELLER_SL_OPTIONS = (50, 67, 80, 100)  # 止损比例(%): 权利金涨这么多就平 (67 → 1.67 倍 / 100 → 2 倍)
 SELLER_MARGIN_RATE = 16.0             # 参考保证金率(%), 只用于估算占用, 不参与手数计算
 OPTIONS_RISK_RATIO_TRAIL = 0.0075   # v51.07: 移动止损触发后开仓, 默认 0.75%
 OPTIONS_TP_MULTIPLES = (2, 3, 4, 6)    # 期权买方止盈目标价 = 当前期权价格 × N (v50.90: 2/4/8/16 → 2/3/4/6)
@@ -2711,7 +2711,8 @@ def _db_ensure_schema(conn):
     _ensure_cols("records", [("pos_cost", "REAL")])
     _ensure_cols("trade_pool_snapshots", [("mode", "TEXT NOT NULL DEFAULT 'options'")])
     # v53.1: 期权卖方的止盈价/止损价（按开仓时算的存下来，详情持仓表直接显示）
-    _ensure_cols("trade_records", [("tp_price", "REAL"), ("sl_price", "REAL")])
+    _ensure_cols("trade_records", [("tp_price", "REAL"), ("sl_price", "REAL"),
+                                   ("tp_pct", "REAL"), ("sl_pct", "REAL")])
     _ensure_cols("trade_reviews", [
         ("mode", "TEXT NOT NULL DEFAULT 'options'"),
         ("batch", "TEXT"),        # v50.52: 复盘按 (标的, 批次) 归属, 不再按品种共享
@@ -3864,6 +3865,9 @@ def _trade_record_to_dict(r):
         # v53.1: 卖方止盈/止损价（期权报价口径，开仓时算好存下来）
         "tp_price": (r["tp_price"] if "tp_price" in r.keys() else None),
         "sl_price": (r["sl_price"] if "sl_price" in r.keys() else None),
+        # v53.4: 开仓时选的止盈/止损比例(卖方) —— 详情直接显示, 老记录没有就由价格反推
+        "tp_pct": (r["tp_pct"] if "tp_pct" in r.keys() else None),
+        "sl_pct": (r["sl_pct"] if "sl_pct" in r.keys() else None),
         "created_at": r["created_at"] or "",
         "updated_at": r["updated_at"] or "",
     }
@@ -4003,6 +4007,8 @@ def trade_upsert(payload):
         "open_state",
         # v53.1: 期权卖方的止盈/止损价（其他模式留空）
         "tp_price", "sl_price",
+        # v53.4: 以及这两个价是按多少比例算出来的
+        "tp_pct", "sl_pct",
     )
     payload["open_time"] = (payload.get("open_time") or "").strip()[:5]
     payload["close_time"] = (payload.get("close_time") or "").strip()[:5]
@@ -4032,13 +4038,15 @@ def trade_upsert(payload):
             payload["calc_json"] = _old["calc_json"]
     # ⚠ v50.61 同理: 编辑开仓(改合约号/手数/价格)不会传 IV → 保留原值, 免得一次普通编辑把 IV 抹掉
     # v53.1: 同理，编辑合约/手数时前端不会传 tp_price/sl_price → 别把原值抹成 NULL
-    if rec_id and (payload.get("tp_price") is None or payload.get("sl_price") is None):
-        _old_tp = db.execute("SELECT tp_price, sl_price FROM trade_records WHERE id=?", (rec_id,)).fetchone()
+    if rec_id and any(payload.get(k) is None for k in ("tp_price", "sl_price", "tp_pct", "sl_pct")):
+        _old_tp = db.execute(
+            "SELECT tp_price, sl_price, tp_pct, sl_pct FROM trade_records WHERE id=?", (rec_id,)
+        ).fetchone()
         if _old_tp is not None:
-            if payload.get("tp_price") is None:
-                payload["tp_price"] = _old_tp["tp_price"]
-            if payload.get("sl_price") is None:
-                payload["sl_price"] = _old_tp["sl_price"]
+            # ⚠ 循环变量别叫 _k —— 上面平仓校验用的 `_k(c)` 是函数，覆盖了会 TypeError
+            for _fld in ("tp_price", "sl_price", "tp_pct", "sl_pct"):
+                if payload.get(_fld) is None:
+                    payload[_fld] = _old_tp[_fld]
     if rec_id and payload.get("iv") is None:
         _old_iv = db.execute("SELECT iv, iv_pct FROM trade_records WHERE id=?", (rec_id,)).fetchone()
         if _old_iv is not None:
@@ -4410,6 +4418,8 @@ def _holdings_from_items(underlying, items, with_risk=False):
             "premium_each": (x["premium"] or 0) / qty if qty else 0,
             "tp_price": x.get("tp_price"),          # v53.1
             "sl_price": x.get("sl_price"),
+            "tp_pct": x.get("tp_pct"),              # v53.4
+            "sl_pct": x.get("sl_pct"),
             "stop_each": x.get("init_stop"),
             # v50.80: 这笔开仓自己的保证金率(算占用资金用, 与 price_each 同粒度)
             "mr_each": (_calc_mr(x) if with_risk else None),
@@ -4464,8 +4474,10 @@ def _holdings_from_items(underlying, items, with_risk=False):
             "last_open_date": g["last_open_date"],
             "open_state": g.get("open_state") or "",   # v51.07
             # v53.1: 取这批开仓里第一条带止盈/止损价的（卖方记录才有）
-            "tp_price": next((o["tp_price"] for o in g["opens"] if o.get("tp_price")), None),
-            "sl_price": next((o["sl_price"] for o in g["opens"] if o.get("sl_price")), None),
+            "tp_price": next((o["tp_price"] for o in g["opens"] if o.get("tp_price") is not None), None),
+            "sl_price": next((o["sl_price"] for o in g["opens"] if o.get("sl_price") is not None), None),
+            "tp_pct": next((o["tp_pct"] for o in g["opens"] if o.get("tp_pct") is not None), None),
+            "sl_pct": next((o["sl_pct"] for o in g["opens"] if o.get("sl_pct") is not None), None),
         }
         if with_risk:
             # 逐手累加「有止损那部分」的风险; 没设止损的手数单列(不能当成 0 风险)
@@ -4913,6 +4925,8 @@ _TRADE_IMPORT_COLS = (
     "close_reason",
     # v51.07: 开仓状态(不带上 → 恢复后移动止损那批又变回正常开仓, 止盈倍数跟着错)
     "open_state",
+    # v53.4: 卖方止盈/止损价与比例(⚠ v53.1 加前两个字段时漏了这里 → 备份恢复后目标价全丢)
+    "tp_price", "sl_price", "tp_pct", "sl_pct",
 )
 
 
@@ -5064,6 +5078,11 @@ def trade_import_record(r):
                        if (r.get("op_type") == "open"
                            and (r.get("mode") or TRADE_MODE_DEFAULT) == "options")
                        else ""),
+        # v53.4: 卖方止盈/止损价与比例（老备份没有这些键 → None，不影响恢复）
+        "tp_price": r.get("tp_price"),
+        "sl_price": r.get("sl_price"),
+        "tp_pct": r.get("tp_pct"),
+        "sl_pct": r.get("sl_pct"),
     }
     db = _fund_db()
     if row["id"] is None:
@@ -6356,6 +6375,9 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 /* v53.3: 详情页里多合约时卡片整体收紧一点(弹窗宽度有限, 29px 大字保留) */
 #tdSellTargets .st-card{padding:12px 14px}
 #tdSellTargets .dt-head{margin-bottom:2px}
+/* v53.4: 卖方 止盈/止损「存为默认」一行 */
+.tsdefault-row{display:flex;align-items:center;gap:9px;margin-top:8px;flex-wrap:wrap}
+.tsdefault-hint{font-size:11.5px;color:var(--sub)}
 /* v53.3: 详情页这些块是「按模式才填内容」的，空着也要占 12~14px 外边距 →
    切到卖方时 #tdRisk / #tdTpTargets 明明没内容，meta 和卡片之间却空出一大截 */
 #tdRisk:empty,
@@ -7356,10 +7378,16 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
             <label title="权利金涨到这个比例就平仓止损">止损比例</label>
             <select id="slPctS">
               <option value="50">50%（1.5 倍）</option>
+              <option value="67">67%（1.67 倍）</option>
               <option value="80">80%（1.8 倍）</option>
               <option value="100" selected>100%（2 倍）</option>
             </select>
           </div>
+        </div>
+        <div class="tsdefault-row">
+          <button type="button" class="btn xs ghost" id="btnSaveTsDefault"
+                  title="把当前止盈/止损比例记为本机默认，下次打开计算器自动带出；只影响计算器，不改已存的交易记录">⭐ 存为默认</button>
+          <span class="tsdefault-hint" id="tsDefaultHint"></span>
         </div>
         <div class="wanhint" id="sellerHintS" style="color:var(--sub)"></div>
 
@@ -8991,6 +9019,53 @@ document.querySelectorAll('#dirSegO button').forEach(b=>{
 if ($('btnAddOpt')) $('btnAddOpt').addEventListener('click', () => addOptionsToTradeRecord());
 if ($('btnAddSeller')) $('btnAddSeller').addEventListener('click', () => addSellerToTradeRecord());
 
+/* v53.4: 卖方「存为默认」—— 止盈/止损比例记在本机(localStorage)，下次打开计算器自动带出
+   ⚠ 只是计算器的默认值，不写库、不影响已存的交易记录；记录里的比例由「加入记录」时带上 */
+const TS_DEFAULT_KEY = 'oc-seller-ts';
+
+function loadTsDefault(){
+  try {
+    const o = JSON.parse(localStorage.getItem(TS_DEFAULT_KEY) || 'null');
+    if (!o || !o.tp || !o.sl) return null;
+    return {tp: String(o.tp), sl: String(o.sl)};
+  } catch (e){ return null; }
+}
+
+function updateTsDefaultHint(){
+  const el = $('tsDefaultHint');
+  if (!el) return;
+  const d = loadTsDefault();
+  el.textContent = d ? ('默认：止盈 ' + d.tp + '% / 止损 ' + d.sl + '%')
+                     : '未设默认（用 67% / 100%）';
+}
+
+/** 套用默认值；⚠ 选项里没有这个值时别把下拉清空（value 设不进去会变 ''） */
+function applyTsDefault(){
+  const d = loadTsDefault();
+  if (d){
+    const tp = $('tpPctS'), sl = $('slPctS');
+    if (tp){ tp.value = d.tp; if (!tp.value) tp.value = '67'; }
+    if (sl){ sl.value = d.sl; if (!sl.value) sl.value = '100'; }
+  }
+  updateTsDefaultHint();
+}
+
+function saveTsDefault(){
+  const tp = ($('tpPctS') || {}).value;
+  const sl = ($('slPctS') || {}).value;
+  if (!tp || !sl){ alert('先选好止盈 / 止损比例'); return; }
+  try { localStorage.setItem(TS_DEFAULT_KEY, JSON.stringify({tp: tp, sl: sl})); } catch (e){}
+  updateTsDefaultHint();
+  const b = $('btnSaveTsDefault');
+  if (b){
+    const t0 = b.textContent;
+    b.textContent = '✓ 已存为默认';
+    setTimeout(() => { b.textContent = t0; }, 1400);
+  }
+  updateSellerUI();
+  if (curMode === 'seller') calcSeller();
+}
+
 /** v53.0: 卖方测算 → 交易记录(卖出开仓) */
 async function addSellerToTradeRecord(){
   if (curMode !== 'seller'){ alert('请先切到开仓计算器的「期权卖方」'); return; }
@@ -9017,6 +9092,8 @@ async function addSellerToTradeRecord(){
     open_state: 'normal',
     tp_price: d.tp_price,                    // v53.1: 详情持仓表要显示
     sl_price: d.sl_price,
+    tp_pct: d.tp_pct,                        // v53.4: 把比例一起存下来(详情直接显示, 不再反推)
+    sl_pct: d.sl_pct,
     note: '来自开仓计算器 · 期权卖方 ' + d.contract + (d.month ? ' ' + d.month : '')
           + ' ' + d.direction_name + ' 行权价 ' + (d.strike_fmt || '—')
           + ' @' + fmtTrim(d.entry_price) + ' 止盈 ' + fmtTrim(d.tp_price) + ' / 止损 ' + fmtTrim(d.sl_price),
@@ -9661,8 +9738,8 @@ function updateSellerUI(){
   if (hint){
     const tp = parseFloat($('tpPctS') && $('tpPctS').value) || 67;
     const sl = parseFloat($('slPctS') && $('slPctS').value) || 100;
-    hint.innerHTML = '止盈：权利金跌到 <b>' + (100 - tp) + '%</b> 就平（赚 <b>' + tp + '%</b>）；'
-      + '止损：权利金涨到 <b>' + (100 + sl) + '%</b>（' + ((100 + sl) / 100).toFixed(1) + ' 倍）就平（亏 <b>' + sl + '%</b>）';
+    hint.innerHTML = '止盈：权利金跌 <b>' + tp + '%</b>（到 <b>' + (100 - tp) + '%</b>）就平，赚 <b>' + tp + '%</b>；'
+      + '止损：权利金涨 <b>' + sl + '%</b>（到 <b>' + ((100 + sl) / 100).toFixed(2) + ' 倍</b>）就平，亏 <b>' + sl + '%</b>';
   }
   updateEntrySHint();
 }
@@ -9805,10 +9882,13 @@ function renderS(d){
   ['tpPctS','slPctS'].forEach(id => {
     const el = $(id);
     if (el) el.addEventListener('change', () => {
+      updateTsDefaultHint();
       updateSellerUI();
       if (curMode === 'seller') calcSeller();
     });
   });
+  applyTsDefault();
+  if ($('btnSaveTsDefault')) $('btnSaveTsDefault').addEventListener('click', saveTsDefault);
   ['entryS','optStrikeS','optDeltaS','optMonthS'].forEach(id => {
     const el = $(id);
     if (el) el.addEventListener('input', () => {
@@ -11861,8 +11941,9 @@ const TradeUI = {
       // 到价能赚/会亏: 权利金与报价成正比 → (差价 ÷ 原报价) × 持仓权利金
       const tpAmt = (h.tp_price == null || !base) ? null : h.premium * (base - Number(h.tp_price)) / base;
       const slAmt = (h.sl_price == null || !base) ? null : h.premium * (Number(h.sl_price) - base) / base;
-      const tpPct = pctTxt(h.tp_price, base, false);
-      const slPct = pctTxt(h.sl_price, base, true);
+      // v53.4: 有存下来的比例就直接用（计算器选 67% 存 67%），老记录才按价格反推
+      const tpPct = (h.tp_pct != null) ? Math.round(h.tp_pct) : pctTxt(h.tp_price, base, false);
+      const slPct = (h.sl_pct != null) ? Math.round(h.sl_pct) : pctTxt(h.sl_price, base, true);
       const who = escHtml(h.contract) + ' · ' + h.qty + ' 手';
 
       const card = (cls, kTitle, price, pct, note, amt, sign) => {
