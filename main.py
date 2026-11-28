@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5301            # 与 README 版本号 v53.1 对齐(数值比较用于单实例接管)
+APP_VERSION = 5302            # 与 README 版本号 v53.2 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -5983,8 +5983,10 @@ select{cursor:pointer;appearance:none;
 .dseg button[data-dir="short"].active{background:rgba(70,214,234,.15);color:#46d6ea}
 /* v53.1: 期权卖方用的是 data-dir="call/put"（做空·卖看涨 / 做多·卖看跌）——
    上面那两条只认 long/short，选中了完全没样式 */
-.dseg button[data-dir="call"].active{background:rgba(255,91,91,.16);color:#ff6b6b;box-shadow:inset 0 0 0 1px rgba(255,107,107,.45)}
-.dseg button[data-dir="put"].active{background:rgba(70,214,234,.15);color:#46d6ea;box-shadow:inset 0 0 0 1px rgba(70,214,234,.45)}
+/* ⚠ v53.2: 卖方是反的 —— 卖看涨 = 做空(青)，卖看跌 = 做多(红)。
+   跟买方「买 call 红 / 买 put 青」正好相反，别再按 C/P 配色 */
+.dseg button[data-dir="call"].active{background:rgba(70,214,234,.15);color:#46d6ea;box-shadow:inset 0 0 0 1px rgba(70,214,234,.45)}
+.dseg button[data-dir="put"].active{background:rgba(255,91,91,.16);color:#ff6b6b;box-shadow:inset 0 0 0 1px rgba(255,107,107,.45)}
 [data-theme="light"] .dseg button[data-dir="long"].active{background:rgba(224,82,82,.14);color:#e05252}
 [data-theme="light"] .dseg button[data-dir="short"].active{background:rgba(14,159,200,.13);color:#0e9fc8}
 
@@ -6335,11 +6337,22 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 #tabPrefsBg .tp-wrap{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;align-items:start}
 @media (max-width:680px){#tabPrefsBg .tp-wrap{grid-template-columns:1fr}}
 #tabPrefsBg .tp-item{padding:9px 12px}
-/* v53.1: 卖方结果里的止盈/止损价 —— 价格加粗 + 涨跌百分比小徽标（跌绿涨红，与盘面一致） */
-.sell-px{font-weight:800}
-.sell-pct{display:inline-block;margin-left:7px;padding:1px 7px;border-radius:6px;font-size:11.5px;font-weight:700}
-.sell-pct.dn{background:rgba(46,204,143,.16);color:#4fd8a0}
-.sell-pct.up{background:rgba(255,107,107,.16);color:#ff8484}
+/* v53.2: 卖方止盈/止损专属区块 —— 止盈=红(赚) / 止损=绿(亏)，与「做多红做空青」一套语义 */
+.sell-target-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.st-card{display:flex;flex-direction:column;gap:5px;padding:13px 15px;border-radius:12px;
+  background:var(--panel2);border:1px solid var(--border)}
+.st-card.tp{border-color:rgba(255,107,107,.42);background:rgba(255,107,107,.07)}
+.st-card.sl{border-color:rgba(46,204,143,.42);background:rgba(46,204,143,.07)}
+.st-k{font-size:12px;color:var(--sub)}
+.st-line{display:flex;align-items:baseline;gap:5px}
+.st-px{font-size:29px;font-weight:800;line-height:1.1;letter-spacing:-.3px}
+.st-card.tp .st-px{color:#ff8484}
+.st-card.sl .st-px{color:#4fd8a0}
+.st-u{font-size:12px;color:var(--sub)}
+.st-note{font-size:11.5px;color:var(--sub)}
+.st-note b{font-weight:700}
+.st-card.tp .st-note b{color:#ff8484}
+.st-card.sl .st-note b{color:#4fd8a0}
 /* v53.0: 计算器显隐 —— 不勾的模式直接不占位 */
 .modes .mode.off{display:none}
 .tp-sec{margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--sub);letter-spacing:.3px}
@@ -7556,13 +7569,11 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
           <div class="dcell"><span class="k">合约</span><span class="v" id="rCodeS">—</span></div>
           <div class="dcell"><span class="k">方向</span><span class="v" id="rDirS">—</span></div>
           <div class="dcell"><span class="k">每手权利金</span><span class="v" id="rPerLotS">—</span></div>
-          <div class="dcell"><span class="k" title="权利金跌到这个价就平仓止盈">止盈价</span><span class="v" id="rTpS">—</span></div>
-          <div class="dcell"><span class="k" title="权利金涨到这个价就平仓止损">止损价</span><span class="v" id="rSlS">—</span></div>
-          <div class="dcell"><span class="k">到止盈赚</span><span class="v pos" id="rTpProfitS">—</span></div>
-          <div class="dcell"><span class="k">到止损亏</span><span class="v neg" id="rSlLossS">—</span></div>
           <div class="dcell"><span class="k">盈亏比</span><span class="v" id="rRrS">—</span></div>
           <div class="dcell"><span class="k" title="估算: 行权价 × 乘数 × 保证金率, 不含虚值抵扣">参考保证金</span><span class="v" id="rMarginS">—</span></div>
         </div>
+        <!-- v53.2: 止盈/止损独立成块（跟买方「阶梯止盈」一样的分量），两个价位一眼看到 -->
+        <div id="rTargetsS" class="anim" style="margin-top:16px"></div>
         <div id="rFeeS" class="anim"></div>
         <div class="opt-actions anim">
           <button class="btn cyan sm" id="btnAddSeller" title="把这次测算写入「交易记录 · 期权卖方」的卖出开仓记录">📥 加入记录</button>
@@ -7857,7 +7868,8 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
                 <thead><tr>
                   <th>标的</th><th>合约代码</th><th class="opt-only">看涨看跌</th><th>方向</th>
                   <th><span class="help-tip" data-tip="仅算未平仓部分(扣减已平仓后剩余的开仓手数)的加权均价, 不会受已平仓的开仓成本影响">开仓均价 ?</span></th><th>数量</th>
-                  <th class="sell-only" title="开仓时算好的止盈价 / 止损价（期权报价口径），到这个价就去平仓">止盈 / 止损</th>
+                  <th class="sell-only" title="开仓时算好的止盈价（权利金跌到这个价就平仓）">止盈价</th>
+                  <th class="sell-only" title="开仓时算好的止损价（权利金涨到这个价就平仓）">止损价</th>
                   <th class="th-prem">权利金</th>
                   <th class="opt-only" title="按交易所规则推算的期权到期日; ≤20 天标红(自然日)">剩余天数</th>
                 </tr></thead>
@@ -9622,13 +9634,14 @@ function selUnitTxt(){
 function updateSellerUI(){
   const isPut = (sellerDir === 'put');
   const card = $('selLegCard');
+  // v53.2: 颜色按「做多/做空」而不是 C/P —— 卖看跌(做多)用红，卖看涨(做空)用青
   if (card){
-    card.classList.toggle('put', isPut);
-    card.classList.toggle('call', !isPut);
+    card.classList.toggle('call', isPut);
+    card.classList.toggle('put', !isPut);
   }
   if ($('selLegBadge')){
     $('selLegBadge').textContent = isPut ? 'PUT' : 'CALL';
-    $('selLegBadge').className = 'cp-badge ' + (isPut ? 'put' : 'call');
+    $('selLegBadge').className = 'cp-badge ' + (isPut ? 'call' : 'put');
   }
   if ($('selLegName')) $('selLegName').textContent = isPut ? '看跌腿 · 卖出' : '看涨腿 · 卖出';
   if ($('selLegSub')) $('selLegSub').textContent = isPut ? '标的跌则亏 · 收权利金' : '标的不涨则赚 · 收权利金';
@@ -9711,15 +9724,29 @@ function renderS(d){
   $('rCodeS').textContent = d.contract_code || '—（填合约年月 + 行权价后自动拼出）';
   $('rDirS').textContent = d.direction_name;
   $('rPerLotS').textContent = fmtMoney(d.premium_per_lot);
-  // v53.1: 价格加粗 + 涨跌幅做成小徽标（跌绿涨红），一眼能看出"权利金掉到多少就走"
-  $('rTpS').innerHTML = '<span class="sell-px">' + fmt(d.tp_price) + '</span>'
-    + '<span style="opacity:.65;font-size:12px"> 元/' + u0 + '</span>'
-    + '<span class="sell-pct dn">跌 ' + d.tp_pct + '%</span>';
-  $('rSlS').innerHTML = '<span class="sell-px">' + fmt(d.sl_price) + '</span>'
-    + '<span style="opacity:.65;font-size:12px"> 元/' + u0 + '</span>'
-    + '<span class="sell-pct up">涨 ' + d.sl_pct + '%</span>';
-  $('rTpProfitS').innerHTML = '<span class="sell-px">+' + fmtMoney(d.tp_profit) + '</span>';
-  $('rSlLossS').innerHTML = '<span class="sell-px">-' + fmtMoney(d.sl_loss) + '</span>';
+  // v53.2: 止盈/止损独立区块（止盈红 / 止损绿）
+  if ($('rTargetsS')){
+    $('rTargetsS').innerHTML =
+      '<div class="dt-head">'
+      + '<span class="dt-ico">🎯</span>'
+      + '<span class="dt-title">止盈 / 止损价位'
+      + '<small>按权利金报价：跌到 ' + (100 - d.tp_pct) + '% 止盈、涨到 ' + ((100 + d.sl_pct)) + '% 止损</small></span>'
+      + '<span class="dt-sum">权利金收入 <b>' + fmtMoney(d.premium_total) + '</b></span>'
+      + '</div>'
+      + '<div class="sell-target-grid">'
+      + '<div class="st-card tp">'
+      + '<span class="st-k">止盈价（权利金跌 ' + d.tp_pct + '%）</span>'
+      + '<span class="st-line"><b class="st-px">' + fmt(d.tp_price) + '</b>'
+      + '<span class="st-u">元/' + u0 + '</span></span>'
+      + '<span class="st-note">到价平仓可赚 <b>+' + fmtMoney(d.tp_profit) + '</b></span>'
+      + '</div>'
+      + '<div class="st-card sl">'
+      + '<span class="st-k">止损价（权利金涨 ' + d.sl_pct + '%）</span>'
+      + '<span class="st-line"><b class="st-px">' + fmt(d.sl_price) + '</b>'
+      + '<span class="st-u">元/' + u0 + '</span></span>'
+      + '<span class="st-note">到价平仓会亏 <b>-' + fmtMoney(d.sl_loss) + '</b></span>'
+      + '</div></div>';
+  }
   $('rRrS').textContent = d.rr ? d.rr.toFixed(2) : '—';
   $('rMarginS').textContent = d.margin_total > 0
     ? fmtMoney(d.margin_total) + '（每手 ' + fmtMoney(d.margin_per_lot) + '）' : '—';
@@ -12044,7 +12071,7 @@ const TradeUI = {
     // 持仓汇总
     const hb = $('tdHoldings');
     if (!d.holdings.length){
-      hb.innerHTML = '<tr><td colspan="' + (this.isFut() ? 6 : (this.mode === 'seller' ? 9 : 8)) + '" style="text-align:center;padding:14px;color:var(--sub)">当前无持仓(全部已平仓)</td></tr>';
+      hb.innerHTML = '<tr><td colspan="' + (this.isFut() ? 6 : (this.mode === 'seller' ? 10 : 8)) + '" style="text-align:center;padding:14px;color:var(--sub)">当前无持仓(全部已平仓)</td></tr>';
     } else {
       hb.innerHTML = d.holdings.map(h => `<tr>
         <td>${escHtml(this.underlyingText(h.underlying || d.underlying))}</td>
@@ -12053,7 +12080,8 @@ const TradeUI = {
         <td><span class="tag ${h.direction==='buy'?'buy':'sell'}">${this.dirTxt(h.direction)}</span></td>
         <td>${h.open_price.toLocaleString('en-US',{maximumFractionDigits:4})}</td>
         <td>${h.qty}</td>
-        <td class="sell-only">${this.sellTargetsTxt(h)}</td>
+        <td class="sell-only pos">${h.tp_price == null ? '—' : Number(h.tp_price).toLocaleString('en-US',{maximumFractionDigits:4})}</td>
+        <td class="sell-only neg">${h.sl_price == null ? '—' : Number(h.sl_price).toLocaleString('en-US',{maximumFractionDigits:4})}</td>
         <td>${h.premium.toLocaleString('en-US',{maximumFractionDigits:2})}</td>
         <td class="opt-only"><span class="dte" data-codes="${escHtml(h.contract)}"></span></td>
       </tr>`).join('');
