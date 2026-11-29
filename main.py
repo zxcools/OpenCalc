@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5306            # 与 README 版本号 v53.6 对齐(数值比较用于单实例接管)
+APP_VERSION = 5307            # 与 README 版本号 v53.7 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -6669,12 +6669,13 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 /* v51.11: 详情页「当前剩余风险」条(期权买方) */
 .risk-strip{display:grid;grid-template-columns:1.35fr 1fr 1fr 1fr;gap:10px;align-items:center;
   border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--panel2)}
-.risk-strip .k{display:block;font-size:10.5px;color:var(--sub);letter-spacing:.3px;margin-bottom:2px}
-.risk-strip .rs-main .v{font-size:20px;font-weight:800;line-height:1.25}
+/* v53.7: 字号接上「A- A+」的档位变量（原来写死 10.5/20/13.5，调字号纹丝不动）并整体放大一档 */
+.risk-strip .k{display:block;font-size:var(--fz-small);color:var(--sub);letter-spacing:.2px;margin-bottom:3px}
+.risk-strip .rs-main .v{font-size:var(--fz-stat);font-weight:800;line-height:1.2}
 .risk-strip .rs-main .v.warn{color:#ffb450}
-.risk-strip .rs-main .v.safe{color:var(--accent);font-size:18px}
-.risk-strip .rs-main .sub{display:block;font-size:10.5px;color:var(--sub);margin-top:2px}
-.risk-strip .rs-cell b{font-size:13.5px;font-weight:700;color:var(--text)}
+.risk-strip .rs-main .v.safe{color:var(--accent);font-size:var(--fz-calc-v)}
+.risk-strip .rs-main .sub{display:block;font-size:var(--fz-small);color:var(--sub);margin-top:3px}
+.risk-strip .rs-cell b{font-size:var(--fz-calc-v);font-weight:700;color:var(--text)}
 @media (max-width:1180px){ .risk-strip{grid-template-columns:1fr 1fr;row-gap:12px} }
 /* ===== v51.15: 账户K线(日线/月线) ===== */
 .eq-top{display:flex;align-items:center;gap:12px;margin:0 0 14px;flex-wrap:wrap}
@@ -9952,13 +9953,11 @@ function renderS(d){
     const msgs = [];
     if (!d.enough_lots) msgs.push('按当前可投入金额连 1 手都开不出来 —— 调大风险额度，或换权利金更低的合约。');
     // v53.5: 保证金占用超过权益 50% —— 手数按权利金预算推出来的，保证金可能远超权益
+    // v53.7: 去掉「超过可投入金额」那条 —— 卖方保证金本来就远大于权利金预算，几乎必触发，纯噪音
     if (d.margin_over_half){
       msgs.push('按 ' + d.max_lots + ' 手开仓要占用保证金 ' + fmtMoney(d.margin_total)
         + '，已达权益的 ' + Number(d.margin_pct || 0).toFixed(0) + '%（超过 50%）—— 风险较大，'
         + '建议减到 ' + Math.max(1, Math.floor(d.equity * 0.5 / (d.margin_per_lot || 1))) + ' 手以内，或换保证金更低的合约。');
-    } else if (d.margin_total > d.budget){
-      msgs.push('占用保证金 ' + fmtMoney(d.margin_total) + ' 超过可投入金额 ' + fmtMoney(d.budget)
-        + '，下单前请核对账户可用资金。');
     }
     if (msgs.length){ warn.className = 'warnbox'; warn.innerHTML = msgs.map(m => '⚠ ' + escHtml(m)).join('<br>'); }
     else { warn.className = 'warnbox hidden'; warn.innerHTML = ''; }
