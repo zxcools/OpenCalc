@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5307            # 与 README 版本号 v53.7 对齐(数值比较用于单实例接管)
+APP_VERSION = 5308            # 与 README 版本号 v53.8 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -7802,7 +7802,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
         <label>收盘权益（元）<input id="eqEquity" type="number" step="0.01" min="0" inputmode="decimal" placeholder="券商 App 上的动态权益"></label>
         <label>可用资金（元）<input id="eqAvailable" type="number" step="0.01" min="0" inputmode="decimal" placeholder="可留空"></label>
         <label>备注<input id="eqNote" placeholder="选填"></label>
-        <div class="tip" style="margin:0">只录 <b>15:00~15:30</b> 之间 App 上显示的动态权益，那是收盘价口径；过了 16:00 结算后会变成结算价口径。</div>
+        <div class="tip" style="margin:0"><b>15:00 收盘后</b>就能录，填 App 上显示的动态权益（收盘价口径）；过了 16:00 结算后会变成结算价口径。</div>
       </div>
       <div class="m-ft">
         <button class="btn ghost" id="eqModalCancel">取消</button>
@@ -14767,7 +14767,7 @@ const EqUI = {
     this.posHover = -1;                 // DOM 要重建，悬停状态跟着作废
     const d = this.data;
     if (!d || d.empty){
-      box.innerHTML = '<div class="eq-empty">还没有任何记录。<br>点右上角「录入收盘」，把今天 15:00~15:30 看到的账户动态权益填进来，第二天起就会长出一根 K 线。</div>';
+      box.innerHTML = '<div class="eq-empty">还没有任何记录。<br>点右上角「录入收盘」，把今天 15:00 收盘后看到的账户动态权益填进来，第二天起就会长出一根 K 线。</div>';
       return;
     }
     const t = d.today || {};
