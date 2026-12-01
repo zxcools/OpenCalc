@@ -6497,8 +6497,9 @@ async function main() {
     finally { window.alert = _al; }
   })()`));
 
-  check('每日记录表(v52.4): 每天的记录列成表(日期/收盘权益/涨跌/涨跌幅/可用/备注/操作)',
-        v524.n === 3 && JSON.stringify(v524.cols) === JSON.stringify(['日期','收盘权益','日涨跌','日涨跌幅','可用资金','备注','操作']),
+  // v54.0: 中间插了「账户变动」列
+  check('每日记录表(v52.4): 每天的记录列成表(日期/收盘权益/涨跌/涨跌幅/账户变动/可用/备注/操作)',
+        v524.n === 3 && JSON.stringify(v524.cols) === JSON.stringify(['日期','收盘权益','日涨跌','日涨跌幅','账户变动','可用资金','备注','操作']),
         JSON.stringify({n: v524.n, cols: v524.cols}));
   check('每日记录表(v52.4): 最新的排最上面, 每行都有「修改」「删除」',
         JSON.stringify(v524.dates) === JSON.stringify(['2026-11-25','2026-11-24','2026-11-21'])

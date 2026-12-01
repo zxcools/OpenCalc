@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5309            # 与 README 版本号 v53.9 对齐(数值比较用于单实例接管)
+APP_VERSION = 5310            # 与 README 版本号 v54.0 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -2728,7 +2728,9 @@ def _db_ensure_schema(conn):
         """
     )
     # v52.12: 持仓成本(成本口径)随记录同步 —— 小程序没有交易记录, 只能靠这个字段画仓位占比
-    _ensure_cols("equity_daily", [("pos_cost", "REAL")])
+    # v54.0: 账户变动(当日出入金) —— 正 = 入金 / 负 = 提现；日涨跌要把它剔除
+    #   ⚠ 与资金曲线的 records.cash_flow **口径相反**（那边正=出金），合并计算时要先取负号
+    _ensure_cols("equity_daily", [("pos_cost", "REAL"), ("flow", "REAL")])
     _ensure_cols("records", [("pos_cost", "REAL")])
     _ensure_cols("trade_pool_snapshots", [("mode", "TEXT NOT NULL DEFAULT 'options'")])
     # v53.1: 期权卖方的止盈价/止损价（按开仓时算的存下来，详情持仓表直接显示）
@@ -3081,21 +3083,24 @@ def _eq_float(v, label):
     return f
 
 
-def equity_upsert(d, equity, available=None, note=""):
-    """录/改某一天的收盘权益。同一天重复录 → 覆盖"""
+def equity_upsert(d, equity, available=None, note="", flow=None):
+    """录/改某一天的收盘权益。同一天重复录 → 覆盖
+    flow(v54.0): 当日账户变动，**正 = 入金 / 负 = 提现**（与 records.cash_flow 相反，计算时取负）"""
     d = _eq_date(d)
     eq = _eq_float(equity, "收盘权益")
     if eq <= 0:
         raise ValueError("收盘权益必须大于 0")
     av = None if available in (None, "") else _eq_float(available, "可用资金")
+    fl = 0.0 if flow in (None, "") else _eq_float(flow, "账户变动")
     now = datetime.now().isoformat(timespec="seconds")
     db = _fund_db()
     db.execute(
-        "INSERT INTO equity_daily (d, equity, available, note, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?) "
+        "INSERT INTO equity_daily (d, equity, available, note, flow, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?) "
         "ON CONFLICT(d) DO UPDATE SET equity=excluded.equity, available=excluded.available, "
-        "note=excluded.note, updated_at=excluded.updated_at",
-        (d, round(eq, 2), None if av is None else round(av, 2), (note or "").strip(), now, now),
+        "note=excluded.note, flow=excluded.flow, updated_at=excluded.updated_at",
+        (d, round(eq, 2), None if av is None else round(av, 2), (note or "").strip(),
+         round(fl, 2), now, now),
     )
     _cloud_mark("equity_daily", d)          # v52.5: 标记待同步
     return d
@@ -3112,10 +3117,11 @@ def equity_delete(d):
 def equity_days():
     """全部日权益，按日期升序"""
     db = _fund_db()
-    rows = db.execute("SELECT d, equity, available, note FROM equity_daily ORDER BY d ASC").fetchall()
+    rows = db.execute("SELECT d, equity, available, note, flow FROM equity_daily ORDER BY d ASC").fetchall()
     return [{"d": r["d"], "equity": round(r["equity"], 2),
              "available": (None if r["available"] is None else round(r["available"], 2)),
-             "note": r["note"] or ""} for r in rows]
+             "note": r["note"] or "",
+             "flow": round((r["flow"] or 0.0), 2)} for r in rows]
 
 
 def _equity_base():
@@ -3130,9 +3136,11 @@ def _equity_base():
     if not row:
         return {"date": "", "equity": 0.0, "net_flow": 0.0}
     flow = db.execute("SELECT IFNULL(SUM(cash_flow), 0) FROM records").fetchone()[0] or 0.0
+    # v54.0: 再加上每日记录里的账户变动（正=入金 → 取负号成「正=出金」）
+    day_flow = db.execute("SELECT IFNULL(SUM(flow), 0) FROM equity_daily").fetchone()[0] or 0.0
     return {"date": "%04d-%02d" % (row["year"], row["month"]),
             "equity": round(row["initial_equity"], 2),
-            "net_flow": round(flow, 2)}
+            "net_flow": round(float(flow) - float(day_flow), 2)}
 
 
 def _eq_equity_before(ym):
@@ -3277,8 +3285,11 @@ def _fund_month_equities():
 
 
 def _eq_month_flows():
-    """按月合计 cash_flow（正=出金/提现，负=入金）→ {"YYYY-MM": flow}
-    ⚠ 日线本身不记出入金(用户口径)，净值曲线只能按「该月资金曲线记的 flow」整月计一次"""
+    """按月合计「出入金」(统一成 cash_flow 口径: 正=出金/提现, 负=入金) → {"YYYY-MM": flow}
+    来源两处相加:
+      · 资金曲线 records.cash_flow（月度，历史数据全靠它）
+      · 每日记录 equity_daily.flow（v54.0，正=入金 → 这里取负号对齐口径）
+    ⚠ 同一笔别两边都记，否则净值会把出入金算两遍"""
     db = _fund_db()
     rows = db.execute(
         "SELECT year, month, IFNULL(SUM(cash_flow), 0) FROM records GROUP BY year, month"
@@ -3289,6 +3300,13 @@ def _eq_month_flows():
             out["%04d-%02d" % (int(y), int(m))] = float(v or 0)
         except (TypeError, ValueError):
             continue
+    # v54.0: 日线记的账户变动（正=入金）→ 取负号并入同一口径
+    for d, v in db.execute(
+        "SELECT substr(d, 1, 7), IFNULL(SUM(flow), 0) FROM equity_daily GROUP BY substr(d, 1, 7)"
+    ).fetchall():
+        if not d:
+            continue
+        out[d] = out.get(d, 0.0) - float(v or 0)
     return out
 
 
@@ -3316,11 +3334,15 @@ def equity_overview(today=None):
             anchor_eq = base["equity"] if base["equity"] > 0 else days[0]["equity"]
         prev = anchor_eq
         for x in days:
-            o, c = prev, x["equity"]
+            # v54.0: 账户变动调进「开」—— 提现 1300 后权益少了 1300，那不算亏损
+            #   开 = 上一条收盘 + 当日出入金（入金为正 → 起点抬高），这样实体长度 = 真实盈亏
+            fl = x.get("flow") or 0.0
+            o, c = prev + fl, x["equity"]
             series.append({
                 "d": x["d"], "open": round(o, 2), "close": round(c, 2),
                 "chg": round(c - o, 2),
                 "pct": round((c - o) / o, 6) if o else 0.0,
+                "flow": round(fl, 2),
                 "available": x["available"], "note": x["note"],
             })
             prev = c
@@ -3331,9 +3353,10 @@ def equity_overview(today=None):
         ym = x["d"][:7]
         m = dsum.get(ym)
         if m is None:
-            m = dsum[ym] = {"ym": ym, "open": x["open"], "close": x["close"],
+            m = dsum[ym] = {"ym": ym, "open": x["open"], "close": x["close"], "chg": 0.0,
                             "high": x["close"], "low": x["close"], "days": 0}
         m["close"] = x["close"]
+        m["chg"] += x["chg"]          # v54.0: 按日累加(每日已剔除当日出入金)
         m["high"] = max(m["high"], x["close"])
         m["low"] = min(m["low"], x["close"])
         m["days"] += 1
@@ -3348,7 +3371,8 @@ def equity_overview(today=None):
             month_list.append({
                 "ym": ym, "open": round(o, 2), "close": round(c, 2),
                 "high": round(m["high"], 2), "low": round(m["low"], 2),
-                "chg": round(c - o, 2), "pct": round((c - o) / o, 6) if o else 0.0,
+                "chg": round(m["chg"], 2),
+                "pct": round(m["chg"] / o, 6) if o else 0.0,
                 "days": m["days"], "src": "day",
                 "mdd": _eq_mdd([o] + [x["close"] for x in series if x["d"][:7] == ym]),
             })
@@ -3369,11 +3393,14 @@ def equity_overview(today=None):
         last = series[-1]
         last_close, last_d, last_av = last["close"], last["d"], last["available"]
         prev_close = series[-2]["close"] if len(series) >= 2 else last["open"]
+        last_flow = last.get("flow") or 0.0     # v54.0
     else:
         last_m = month_list[-1]
         last_close, last_d, last_av = last_m["close"], last_m["ym"], None
         prev_close = month_list[-2]["close"] if len(month_list) >= 2 else last_m["open"]
-    chg = round(last_close - prev_close, 2)
+        last_flow = 0.0                         # v54.0
+    # v54.0: 当天的入金/提现不算涨跌
+    chg = round(last_close - prev_close - last_flow, 2)
 
     cur = dsum.get(today[:7])
     if cur is None and month_list:
@@ -3389,7 +3416,9 @@ def equity_overview(today=None):
         o, c = cur["open"], cur["close"]
         month_info = {
             "ym": today[:7], "first": round(o, 2), "last": round(c, 2),
-            "chg": round(c - o, 2), "pct": round((c - o) / o, 6) if o else 0.0,
+            # v54.0: 本月涨跌也用按日累加(已剔除出入金)
+            "chg": round(cur.get("chg", c - o), 2),
+            "pct": round(cur.get("chg", c - o) / o, 6) if o else 0.0,
             "high": round(cur["high"], 2), "low": round(cur["low"], 2),
             "days": cur["days"], "src": "day",
             "mdd": _eq_mdd([o] + [x["close"] for x in series if x["d"][:7] == today[:7]]),
@@ -5574,7 +5603,8 @@ class Handler(BaseHTTPRequestHandler):
             # ---- v51.15: 账户权益日线 (POST) ----
             elif path == "/api/equity/upsert":
                 d = equity_upsert(params.get("d"), params.get("equity"),
-                                  params.get("available"), params.get("note", ""))
+                                  params.get("available"), params.get("note", ""),
+                                  params.get("flow"))       # v54.0: 账户变动(正入金/负提现)
                 fund_auto_backup("账户日线-保存", detail="账户日线 %s" % d)
                 self._send(200, _json({"ok": True, "d": d, "msg": "已保存"}))
                 return
@@ -7816,8 +7846,10 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
         <label>日期<input id="eqDate" type="date"></label>
         <label>收盘权益（元）<input id="eqEquity" type="number" step="0.01" min="0" inputmode="decimal" placeholder="券商 App 上的动态权益"></label>
         <label>可用资金（元）<input id="eqAvailable" type="number" step="0.01" min="0" inputmode="decimal" placeholder="可留空"></label>
+        <label>账户变动（元）<input id="eqFlow" type="number" step="0.01" inputmode="decimal" placeholder="入金填正数、提现填负数，没有就留空"></label>
         <label>备注<input id="eqNote" placeholder="选填"></label>
-        <div class="tip" style="margin:0"><b>15:00 收盘后</b>就能录，填 App 上显示的动态权益（收盘价口径）；过了 16:00 结算后会变成结算价口径。</div>
+        <div class="tip" style="margin:0"><b>15:00 收盘后</b>就能录，填 App 上显示的动态权益（收盘价口径）；过了 16:00 结算后会变成结算价口径。
+          <br><b>账户变动</b>：当天入金填正数、提现填负数 —— 它只影响资金，不算盈亏，日涨跌会自动剔除。</div>
       </div>
       <div class="m-ft">
         <button class="btn ghost" id="eqModalCancel">取消</button>
@@ -14909,6 +14941,9 @@ const EqUI = {
         + '<td class="mono num">' + escHtml(this.fmtMoney(x.close).replace('¥ ', '')) + '</td>'
         + '<td class="mono num ' + this.clsOf(x.chg) + '">' + this.fmtSigned(x.chg) + '</td>'
         + '<td class="mono num ' + this.clsOf(x.pct) + '">' + this.fmtPct(x.pct) + '</td>'
+        // v54.0: 账户变动 —— 入金/提现不是盈亏, 不用涨跌色, 用青(入)/灰(出)
+        + '<td class="mono num" style="' + (x.flow ? ('color:' + (x.flow > 0 ? 'var(--accent)' : 'var(--sub)')) : '') + '">'
+        + (x.flow ? (x.flow > 0 ? '+' : '-') + escHtml(this.fmtMoney(Math.abs(x.flow)).replace('¥ ', '')).replace('-', '') : '—') + '</td>'
         + '<td class="mono num">' + (x.available == null ? '—' : escHtml(this.fmtMoney(x.available).replace('¥ ', ''))) + '</td>'
         + '<td class="note" title="' + escHtml(x.note || '') + '">' + escHtml(x.note || '—') + '</td>'
         + '<td class="actions" style="text-align:right;white-space:nowrap">'
@@ -14922,6 +14957,7 @@ const EqUI = {
       + '<span class="r"><button class="btn xs ghost" id="btnEqAddRow">＋ 补录一天</button></span></div>'
       + '<div class="scroll"><table class="tbl"><thead><tr>'
       + '<th>日期</th><th class="num">收盘权益</th><th class="num">日涨跌</th><th class="num">日涨跌幅</th>'
+      + '<th class="num" title="当日入金(+) / 提现(-)，已从日涨跌里剔除">账户变动</th>'
       + '<th class="num">可用资金</th><th>备注</th><th style="text-align:right">操作</th>'
       + '</tr></thead><tbody>' + body + '</tbody></table></div>'
       + '</div>';
@@ -15208,6 +15244,8 @@ const EqUI = {
     if ($('eqDate')) $('eqDate').value = target;
     if ($('eqEquity')) $('eqEquity').value = rec ? rec.close : '';
     if ($('eqAvailable')) $('eqAvailable').value = (rec && rec.available != null) ? rec.available : '';
+    // v54.0: 账户变动（正=入金 / 负=提现），没存过就空
+    if ($('eqFlow')) $('eqFlow').value = (rec && rec.flow) ? rec.flow : '';
     if ($('eqNote')) $('eqNote').value = rec ? (rec.note || '') : '';
     if ($('eqModalTitle')) $('eqModalTitle').textContent =
       rec ? ('修改 ' + target + ' 的收盘权益') : (blank ? '补录一天的收盘权益' : '录入收盘权益');
@@ -15237,6 +15275,7 @@ const EqUI = {
           d: d,
           equity: parseFloat(eq),
           available: ($('eqAvailable').value || '').trim(),
+          flow: ($('eqFlow').value || '').trim(),      // v54.0
           note: ($('eqNote').value || '').trim()
         })
       });

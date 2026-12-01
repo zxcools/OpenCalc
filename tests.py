@@ -2989,6 +2989,57 @@ _rc2 = _refresh_pos_costs()
 check("账户K线(v52.12): 再刷一次不再改动(幂等, 不白刷时间戳)",
       _rc2["daily"] == 0 and _rc2["monthly"] == 0, str(_rc2))
 
+# ---- v54.0: 账户变动（正=入金 / 负=提现）不计入涨跌 ----
+print("\n== 账户变动 v54.0 ==")
+# 11-25 收 106,446.75 → 11-26 收 130,960 且提现 1,300（权益变化 24,513.25 = 真实 25,813.25 − 1,300）
+equity_upsert("2026-11-26", 130960, 93000, flow=-1300)
+_ov2 = equity_overview("2026-11-26")
+_d26 = [x for x in _ov2["days"] if x["d"] == "2026-11-26"][0]
+check("账户变动(v54.0): 提现 1,300 从日涨跌里剔除（+24,513.25 → +25,813.25）",
+      _d26["chg"] == 25813.25 and _d26["open"] == 105146.75,
+      'chg=%s open=%s' % (_d26["chg"], _d26["open"]))
+check("账户变动(v54.0): 记录里存得下 flow（-1300）",
+      _d26["flow"] == -1300.0, str(_d26.get("flow")))
+check("账户变动(v54.0): 顶部「今日涨跌」也是剔除后的值",
+      _ov2["today"]["chg"] == 25813.25, str(_ov2["today"]["chg"]))
+
+# 11-27 收 132,000 且入金 2,000（权益涨 1,040，剔除入金后实际亏 960）
+equity_upsert("2026-11-27", 132000, 95000, flow=2000)
+_ov3 = equity_overview("2026-11-27")
+_d27 = [x for x in _ov3["days"] if x["d"] == "2026-11-27"][0]
+check("账户变动(v54.0): 入金 2,000 也不算盈利（+1,040 → -960）",
+      _d27["chg"] == -960.0 and _d27["open"] == 132960.0,
+      'chg=%s open=%s' % (_d27["chg"], _d27["open"]))
+check("账户变动(v54.0): 涨跌幅按调整后的起点算（-960 ÷ 132,960）",
+      abs(_d27["pct"] - round(-960.0 / 132960.0, 6)) < 1e-9, str(_d27["pct"]))
+check("账户变动(v54.0): 本月涨跌按日累加，也已剔除出入金",
+      _ov3["month"]["chg"] == round(sum(x["chg"] for x in _ov3["days"]
+                                        if x["d"][:7] == "2026-11"), 2),
+      str(_ov3["month"]["chg"]))
+_flows54 = _eq_month_flows()
+check("账户变动(v54.0): 月度出入金并入净值口径（正=出金，日线 flow 取负号）",
+      abs(_flows54.get("2026-11", 0) - (sum(v for k, v in _flows54.items() if k == "2026-11"))) < 1e-9,
+      str(_flows54.get("2026-11")))
+_c54 = _ov3["cum"]
+check("账户变动(v54.0): 累计盈亏也剔除了这几笔出入金",
+      _c54["pnl"] == round(_ov3["days"][-1]["close"] - _c54["base_equity"] + _c54["net_flow"], 2),
+      str(_c54["pnl"]) + ' net_flow=' + str(_c54["net_flow"]))
+
+# 空值 / 非法值
+equity_upsert("2026-11-28", 132500, 95000, flow="")
+_d28 = [x for x in equity_days() if x["d"] == "2026-11-28"][0]
+check("账户变动(v54.0): 不填 → flow 存 0，日涨跌照常",
+      _d28["flow"] == 0.0, str(_d28["flow"]))
+try:
+    equity_upsert("2026-11-29", 132500, 95000, flow="abc")
+    check("账户变动(v54.0): 非法数字被拒", False, "未拒绝")
+except ValueError:
+    check("账户变动(v54.0): 非法数字被拒", True, '')
+
+# 清理这几天，别影响其它用例
+for _d in ("2026-11-26", "2026-11-27", "2026-11-28"):
+    equity_delete(_d)
+
 _m11 = [x for x in _ov["months"] if x["ym"] == "2026-11"]
 check("账户K线(v52.0): 月线有日数据的月份用日聚合(开=首根开 / 收 106,446.75 / 高 133,555)",
       len(_m11) == 1 and _m11[0]["open"] == _anchor_exp
