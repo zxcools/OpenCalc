@@ -6292,9 +6292,11 @@ async function main() {
         v113.ths.indexOf('开仓状态') >= 0 && /移动止损/.test(v113.rowB),
         JSON.stringify({ths: v113.ths, row: (v113.rowB || '').slice(0, 60)}));
   check('主表列(v51.13): 期权双买下该列隐藏', v113.dualColDisplay === 'none', String(v113.dualColDisplay));
-  check('统计口径(v51.14): 「统计区间」那一行多出三选项, 默认按全部开仓计算',
-        v113.stateSegs.length === 3 && /按全部开仓计算/.test(v113.stateSegs[0])
+  // v53.9: 加了「按止盈回归开仓计算」→ 共 4 项
+  check('统计口径(v51.14): 「统计区间」那一行多出四个选项, 默认按全部开仓计算',
+        v113.stateSegs.length === 4 && /按全部开仓计算/.test(v113.stateSegs[0])
         && /按正常开仓计算/.test(v113.stateSegs[1]) && /按移动止损开仓计算/.test(v113.stateSegs[2])
+        && /按止盈回归开仓计算/.test(v113.stateSegs[3])
         && /按全部开仓计算/.test(v113.stateActive0),
         JSON.stringify({segs: v113.stateSegs, active: v113.stateActive0}));
   check('统计口径(v51.14): 切「正常开仓」→ 统计卡累计盈亏变成 -1,000(原来 -1,300)',

@@ -2618,7 +2618,7 @@ for _bad106, _why106 in (({"equity": 0, "position": "soft"}, "权益为 0"),
     check("加仓计算(v51.06): 拒绝%s" % _why106, _ok106, '')
 
 print("\n== 开仓状态 v51.07 ==")
-from main import calc_options  # noqa: E402
+from main import calc_options, OPEN_STATES, OPEN_STATE_NAMES, norm_open_state, tp_multiples_of  # noqa: E402
 
 _osn = calc_options({"equity": 1000000, "code": "cu", "direction": "long", "entry": 900})
 _ost = calc_options({"equity": 1000000, "code": "cu", "direction": "long", "entry": 900,
@@ -2662,6 +2662,44 @@ trade_import_record({"id": 90310, "underlying": _u107, "contract": "cu2612C70000
                      "premium": 9000, "call_put": "C", "mode": "options", "open_state": "trail"})
 check("开仓状态(v51.07): 备份导入带得过去(否则恢复后止盈倍数变回 2/3/4/6)",
       [x for x in trade_list_records(mode="options") if x["id"] == 90310][0]["open_state"] == "trail", '')
+
+# ---- v53.9: 第三种状态「止盈回归」----
+_osr = calc_options({"equity": 1000000, "code": "cu", "direction": "long", "entry": 900,
+                     "open_state": "regress"})
+check("开仓状态(v53.9): 止盈回归默认 0.75%（与移动止损同档）",
+      abs(_osr["risk_percent"] - 0.75) < 1e-9 and abs(_osr["budget"] - 7500) < 0.01,
+      str(_osr["risk_percent"]) + ' / ' + str(_osr["budget"]))
+check("开仓状态(v53.9): 止盈回归阶段止盈 4/8/12/16 倍",
+      [t["n"] for t in _osr["targets"]] == [4, 8, 12, 16], str([t["n"] for t in _osr["targets"]]))
+check("开仓状态(v53.9): 三种状态都在白名单里",
+      OPEN_STATES == ("normal", "trail", "regress"), str(OPEN_STATES))
+check("开仓状态(v53.9): 止盈回归名称正确",
+      OPEN_STATE_NAMES.get("regress") == "止盈回归开仓", str(OPEN_STATE_NAMES))
+check("开仓状态(v53.9): 手填额度仍然优先（止盈回归 + 2% → 2%）",
+      abs(calc_options({"equity": 1000000, "code": "cu", "direction": "long", "entry": 900,
+                        "open_state": "regress", "risk_percent": 2})["risk_percent"] - 2.0) < 1e-9, '')
+check("开仓状态(v53.9): norm_open_state 认 regress，非法值仍是 normal",
+      norm_open_state("regress") == "regress" and norm_open_state("zzz") == "normal", '')
+check("开仓状态(v53.9): tp_multiples_of 对 trail/regress 都给 4/8/12/16",
+      tp_multiples_of("trail") == (4, 8, 12, 16) and tp_multiples_of("regress") == (4, 8, 12, 16)
+      and tp_multiples_of("normal") == (2, 3, 4, 6), '')
+
+_u109 = "ostate109"
+trade_upsert({"underlying": _u109, "contract": "cu2612C70000", "op_type": "open", "direction": "buy",
+              "open_date": "2026-11-03", "open_price": 900, "qty": 1, "premium": 9000,
+              "call_put": "C", "mode": "options", "batch": "", "open_state": "regress"})
+_d109 = trade_detail(_u109, mode="options", batch="")
+check("开仓状态(v53.9): 记录存得住，详情带出「止盈回归开仓」",
+      _d109["open_state"] == "regress" and _d109["open_state_name"] == "止盈回归开仓",
+      str(_d109.get("open_state")) + ' / ' + str(_d109.get("open_state_name")))
+check("开仓状态(v53.9): 详情阶段止盈也是 4/8/12/16 倍",
+      [t["n"] for t in (_d109["tp_targets"][0]["targets"] if _d109["tp_targets"] else [])] == [4, 8, 12, 16],
+      str([t["n"] for t in (_d109["tp_targets"][0]["targets"] if _d109["tp_targets"] else [])]))
+trade_import_record({"id": 90311, "underlying": _u109, "contract": "cu2612C70000", "op_type": "open",
+                     "direction": "buy", "open_date": "2026-11-03", "open_price": 900, "qty": 1,
+                     "premium": 9000, "call_put": "C", "mode": "options", "open_state": "regress"})
+check("开仓状态(v53.9): 备份导入带得过去",
+      [x for x in trade_list_records(mode="options") if x["id"] == 90311][0]["open_state"] == "regress", '')
 
 # ===== v51.09: 自选列表三模式独立(期权双买单独一份) =====
 print("\n== 自选 v51.09 ==")
