@@ -321,7 +321,7 @@ async function main() {
   // 侧边栏导入导出按钮存在
   const sideBtns = await evalJs(ws, `JSON.stringify({ex: !!document.getElementById('btnExport'), im: !!document.getElementById('btnImport'), tabs: document.querySelectorAll('#mainTabs .maintab').length})`);
   const sb = JSON.parse(sideBtns);
-  check('侧边栏导出/导入按钮 + 7个tab(计算器/买方/双买/卖方/期货/资金曲线/账户K线)', sb.ex === true && sb.im === true && sb.tabs === 7, sideBtns);
+  check('侧边栏导出/导入按钮 + 8个tab(计算器/买方/模拟盘/双买/卖方/期货/资金曲线/账户K线)', sb.ex === true && sb.im === true && sb.tabs === 8, sideBtns);
   // 箭头方向: 导出 ⬆(出去) / 导入 ⬇(进来)
   const arrowDir = await evalJs(ws, `JSON.stringify({ex: document.getElementById('btnExport').textContent.trim(), im: document.getElementById('btnImport').textContent.trim()})`);
   const ad = JSON.parse(arrowDir);
@@ -461,15 +461,15 @@ async function main() {
   check('资金曲线页保留「清除全部」', fb.clearAll === true, fundsBtns);
 
   // ---- v50.99 侧边栏显示设置: 勾选控制入口显隐, 数据不受影响 ----
-  await evalJs(ws, `(()=>{localStorage.removeItem('oc-side-tabs'); localStorage.removeItem('oc-side-tabs-v2'); localStorage.removeItem('oc-side-mig53'); FundUI.applySideTabs();})()`);
+  await evalJs(ws, `(()=>{localStorage.removeItem('oc-side-tabs'); localStorage.removeItem('oc-side-tabs-v2'); localStorage.removeItem('oc-side-mig53'); localStorage.removeItem('oc-side-mig55'); FundUI.applySideTabs();})()`);
   const tabAllOn = await evalJs(ws, `document.querySelectorAll('#mainTabs .maintab:not(.tab-off)').length`);
-  check('默认 7 个侧栏入口全部显示(含账户K线/期权卖方)', tabAllOn === 7, 'count=' + tabAllOn);
+  check('默认 8 个侧栏入口全部显示(含模拟盘/账户K线/期权卖方)', tabAllOn === 8, 'count=' + tabAllOn);
   await evalJs(ws, `document.getElementById('btnTabPrefs').click()`);
   await sleep(300);
   const tpOpen = await evalJs(ws, `!document.getElementById('tabPrefsBg').classList.contains('hidden')`);
   check('点 ☰ 打开「侧边栏显示设置」弹窗', tpOpen === true);
   const tpBoxes = await evalJs(ws, `document.querySelectorAll('#tpList input[data-ptab]').length`);
-  check('设置弹窗列出 7 个可勾选页面(含账户K线/期权卖方)', tpBoxes === 7, 'count=' + tpBoxes);
+  check('设置弹窗列出 8 个可勾选页面(含模拟盘/账户K线/期权卖方)', tpBoxes === 8, 'count=' + tpBoxes);
   // 取消 资金曲线 + 期权双买, 保存
   await evalJs(ws, `(()=>{
     document.querySelectorAll('#tpList input[data-ptab]').forEach(b=>{ b.checked = (b.dataset.ptab!=='funds' && b.dataset.ptab!=='tradesDual'); });
@@ -483,8 +483,8 @@ async function main() {
     closed: !document.getElementById('tabPrefsBg').classList.contains('hidden')
   })`);
   const ts = JSON.parse(tpState);
-  check('取消勾选后侧栏只剩 5 个入口(含账户K线/期权卖方)', ts.vis.join(',') === 'calc,trades,tradesSeller,tradesFut,equity', tpState);
-  check('偏好写入 localStorage(oc-side-tabs-v2)', ts.stored === '["calc","trades","tradesSeller","tradesFut","equity"]', String(ts.stored));
+  check('取消勾选后侧栏只剩 6 个入口(含模拟盘/账户K线/期权卖方)', ts.vis.join(',') === 'calc,trades,tradesSim,tradesSeller,tradesFut,equity', tpState);
+  check('偏好写入 localStorage(oc-side-tabs-v2)', ts.stored === '["calc","trades","tradesSim","tradesSeller","tradesFut","equity"]', String(ts.stored));
   check('保存后弹窗关闭', ts.closed === false, tpState);
   check('当前页被关掉 → 自动落到第一个可见页', ts.active === 'calc', 'active=' + ts.active);
   // 隐藏页仍可程序跳转(「加入记录」跳交易记录·双买): 页面切过去 + 入口临时显示
@@ -507,9 +507,9 @@ async function main() {
   const guard = await evalJs(ws, `JSON.stringify({msg: window.__alertMsg, kept: localStorage.getItem('oc-side-tabs-v2'), open: !document.getElementById('tabPrefsBg').classList.contains('hidden')})`);
   const gd = JSON.parse(guard);
   check('一个都不勾时拒绝保存并提示', !!gd.msg && gd.open === true, guard);
-  check('拒绝保存不污染已存偏好', gd.kept === '["calc","trades","tradesSeller","tradesFut","equity"]', String(gd.kept));
+  check('拒绝保存不污染已存偏好', gd.kept === '["calc","trades","tradesSim","tradesSeller","tradesFut","equity"]', String(gd.kept));
   // 恢复默认(后续用例依赖侧栏完整)
-  await evalJs(ws, `(()=>{document.getElementById('tpCancel').click();localStorage.removeItem('oc-side-tabs');localStorage.removeItem('oc-side-tabs-v2');localStorage.removeItem('oc-side-mig53');FundUI.applySideTabs();document.querySelector('#mainTabs .maintab[data-tab="calc"]').click();})()`);
+  await evalJs(ws, `(()=>{document.getElementById('tpCancel').click();localStorage.removeItem('oc-side-tabs');localStorage.removeItem('oc-side-tabs-v2');localStorage.removeItem('oc-side-mig53');localStorage.removeItem('oc-side-mig55');FundUI.applySideTabs();document.querySelector('#mainTabs .maintab[data-tab="calc"]').click();})()`);
   await sleep(400);
 
   // ---- 场景H: v50.3 主页面右推 + 操作列 ✎🗑 + 详情 header 三按钮右上 + grid 同时显示 + 移除策略自定义 ----
@@ -2400,8 +2400,8 @@ async function main() {
                            metaHasIv: /IV/.test(meta), apiIv, apiIvPct, keepIv});
   })()`);
   const v61 = JSON.parse(v61Run);
-  check('侧栏顺序(v53.0): 计算器 / 买方 / 双买 / 卖方 / 期货 / 资金曲线 / 账户K线',
-        JSON.stringify(v61.order) === JSON.stringify(['calc', 'trades', 'tradesDual', 'tradesSeller', 'tradesFut', 'funds', 'equity']),
+  check('侧栏顺序(v55.0): 计算器 / 买方 / 模拟盘 / 双买 / 卖方 / 期货 / 资金曲线 / 账户K线',
+        JSON.stringify(v61.order) === JSON.stringify(['calc', 'trades', 'tradesSim', 'tradesDual', 'tradesSeller', 'tradesFut', 'funds', 'equity']),
         JSON.stringify(v61.order));
   check('联系作者(v50.61): 只保留一个按钮(左下角浮动按钮已删)',
         v61.floatBtn === false && v61.sideContact === true,
@@ -5406,10 +5406,10 @@ async function main() {
   })()`);
 
   // v53.3: v53.0 加了「期权卖方」这个 tab，之前的 6 项断言没跟上
-  check('侧栏: 七个 tab 小字已去掉冒号',
-        v541.sideSmall.length === 7 && !v541.sideHasColon, JSON.stringify(v541.sideSmall));
-  check('侧栏: 小字内容为 期货 · 期权 / 期权买方 / 期权双买 / 期权卖方 / 期货模式 / 多策略 / 日线 · 月线',
-        JSON.stringify(v541.sideSmall) === JSON.stringify(['期货 · 期权','期权买方','期权双买','期权卖方','期货模式','多策略','日线 · 月线']),
+  check('侧栏: 八个 tab 小字已去掉冒号',
+        v541.sideSmall.length === 8 && !v541.sideHasColon, JSON.stringify(v541.sideSmall));
+  check('侧栏: 小字内容为 期货 · 期权 / 期权买方 / 模拟盘 / 期权双买 / 期权卖方 / 期货模式 / 多策略 / 日线 · 月线',
+        JSON.stringify(v541.sideSmall) === JSON.stringify(['期货 · 期权','期权买方','模拟盘','期权双买','期权卖方','期货模式','多策略','日线 · 月线']),
         JSON.stringify(v541.sideSmall));
   check('测算结果: 期货明细改为两列网格',
         v541.fGrid && v541.fCols === 2 && v541.fPerRow === 2,

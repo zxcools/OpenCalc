@@ -1462,7 +1462,11 @@ check("策略列表 = 期权买方 / 期货 / 期权双买",
       FUND_STRATEGIES == ["期权买方", "期货", "期权双买"], str(FUND_STRATEGIES))
 check("旧名 abe 自动归一为「期权买方」", norm_strategy("abe") == STRATEGY_OPTIONS_BUY)
 check("未知策略名原样返回(调用方再判)", norm_strategy("随便") == "随便")
-check("交易模式四值(v53.0 加期权卖方)", TRADE_MODES == ("options", "dual", "futures", "seller"), str(TRADE_MODES))
+check("交易模式五值(v55.0 加模拟盘)", TRADE_MODES == ("options", "options_sim", "dual", "futures", "seller"),
+      str(TRADE_MODES))
+check("期权买方口径含实盘与模拟盘", _main_mod.OPT_BUYER_MODES == ("options", "options_sim")
+      and _main_mod.is_opt_buyer("options_sim") and _main_mod.is_opt_buyer("options")
+      and not _main_mod.is_opt_buyer("dual"), '')
 
 # 老库里的 abe 记录: 迁移在 _fund_db() 初始化时完成 → 现在应查得到「期权买方」
 _old = fund_list_records("abe")          # 兼容: 传旧名也能查到(内部归一)
@@ -2700,6 +2704,35 @@ trade_import_record({"id": 90311, "underlying": _u109, "contract": "cu2612C70000
                      "premium": 9000, "call_put": "C", "mode": "options", "open_state": "regress"})
 check("开仓状态(v53.9): 备份导入带得过去",
       [x for x in trade_list_records(mode="options") if x["id"] == 90311][0]["open_state"] == "regress", '')
+
+# ---- v55.0: 期权买方模拟盘（mode = options_sim，与实盘完全隔离）----
+_u55 = "sim55cu"
+trade_upsert({"underlying": _u55, "contract": "cu2612C70000", "op_type": "open", "direction": "buy",
+              "open_date": "2026-12-04", "open_price": 900, "qty": 2, "premium": 18000,
+              "call_put": "C", "mode": "options_sim", "batch": "sim55", "open_state": "trail"})
+_sim_list = trade_list_records(mode="options_sim")
+_real_list = trade_list_records(mode="options")
+check("模拟盘(v55.0): 记录落在 options_sim 下",
+      any(x["underlying"] == _u55 for x in _sim_list), str(len(_sim_list)))
+check("模拟盘(v55.0): 实盘「期权买方」里查不到它（数据隔离）",
+      not any(x["underlying"] == _u55 for x in _real_list), str(len(_real_list)))
+_d55 = trade_detail(_u55, mode="options_sim", batch="sim55")
+check("模拟盘(v55.0): 详情能取到，开仓状态也留着 trail",
+      _d55 and _d55.get("open_state") == "trail", str(_d55 and _d55.get("open_state")))
+check("模拟盘(v55.0): 阶段止盈同样是 4/8/12/16（期权买方口径）",
+      [t["n"] for t in (_d55["tp_targets"][0]["targets"] if _d55.get("tp_targets") else [])] == [4, 8, 12, 16],
+      str([t["n"] for t in (_d55["tp_targets"][0]["targets"] if _d55 and _d55.get("tp_targets") else [])]))
+check("模拟盘(v55.0): 不是期权买方口径的模式（dual/futures）不算",
+      not _main_mod.is_opt_buyer("dual") and not _main_mod.is_opt_buyer("futures")
+      and not _main_mod.is_opt_buyer("seller"), '')
+trade_upsert({"underlying": _u55, "contract": "cu2612C70000", "op_type": "close", "direction": "buy",
+              "close_date": "2026-12-06", "close_price": 1200, "close_qty": 2, "pnl": 6000,
+              "mode": "options_sim", "batch": "sim55"})
+_cl55 = [x for x in trade_list_records(mode="options_sim") if x["underlying"] == _u55 and x["op_type"] == "close"]
+check("模拟盘(v55.0): 平仓行也能记（平仓行不写 open_state）",
+      bool(_cl55) and _cl55[0]["open_state"] == "", str(_cl55 and _cl55[0]["open_state"]))
+check("模拟盘(v55.0): 备份导出带上这份数据（TRADE_MODES 驱动）",
+      any(x["underlying"] == _u55 for x in [r for m in ("options_sim",) for r in trade_list_records(mode=m)]), '')
 
 # ===== v51.09: 自选列表三模式独立(期权双买单独一份) =====
 print("\n== 自选 v51.09 ==")

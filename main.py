@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5310            # 与 README 版本号 v54.0 对齐(数值比较用于单实例接管)
+APP_VERSION = 5500            # 与 README 版本号 v55.0 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -1590,7 +1590,9 @@ FUND_STRATEGIES = [STRATEGY_OPTIONS_BUY, STRATEGY_FUTURES, STRATEGY_DUAL_BUY]
 STRATEGY_ALIASES = {"abe": STRATEGY_OPTIONS_BUY, "威科夫": STRATEGY_FUTURES}
 
 # ---- 交易记录的三种模式(v50.59): 期权买方 / 期权双买 / 期货 ----
-TRADE_MODES = ("options", "dual", "futures", "seller")
+# v55.0: options_sim = 期权买方·模拟盘（同一套字段与算法，只是 mode 不同，数据完全隔离）
+TRADE_MODES = ("options", "options_sim", "dual", "futures", "seller")
+OPT_BUYER_MODES = ("options", "options_sim")   # 「期权买方口径」的两种（实盘 / 模拟盘）
 TRADE_MODE_DEFAULT = "options"
 # v53.0: 期权类模式(按期权费率、用 opt_mult 而不是吨位乘数)
 #   ⚠ 以前这些地方写的是 mode in OPTION_MODES 的硬编码, 加模式就漏 → 统一用这个常量
@@ -1707,7 +1709,7 @@ def _trade_change_detail(rec, verb="保存"):
         else:
             get = lambda k, dv=None: (rec[k] if k in rec.keys() else dv)  # noqa: E731
         mode = get("mode") or "options"
-        mode_name = {"options": "期权买方", "dual": "期权双买", "futures": "期货"}.get(mode, mode)
+        mode_name = {"options": "期权买方", "options_sim": "期权买方(模拟盘)", "dual": "期权双买", "futures": "期货"}.get(mode, mode)
         u = (get("underlying") or "").strip()
         ct = (get("contract") or "").strip()
         cp = (get("call_put") or "").strip()
@@ -1751,7 +1753,7 @@ def _pool_change_detail(rec):
             return ""
         get = rec.get if isinstance(rec, dict) else (lambda k, dv=None: (rec[k] if k in rec.keys() else dv))
         mode = get("mode") or "options"
-        mode_name = {"options": "期权买方", "dual": "期权双买", "futures": "期货"}.get(mode, mode)
+        mode_name = {"options": "期权买方", "options_sim": "期权买方(模拟盘)", "dual": "期权双买", "futures": "期货"}.get(mode, mode)
         cs = get("contracts") or []
         if isinstance(cs, str):
             try:
@@ -3177,7 +3179,7 @@ def _eq_hold_cost_series():
     db = _fund_db()
     rows = db.execute(
         "SELECT id, contract, op_type, direction, open_date, close_date, qty, close_qty, premium "
-        "FROM trade_records WHERE IFNULL(mode, 'options') IN ('options', 'dual') ORDER BY id ASC"
+        "FROM trade_records WHERE IFNULL(mode, 'options') IN ('options', 'options_sim', 'dual') ORDER BY id ASC"
     ).fetchall()
     events = []
     for r in rows:
@@ -3873,8 +3875,14 @@ def detect_call_put(c):
     return s[i].upper() if i is not None else ""
 
 
+def is_opt_buyer(mode):
+    """是不是「期权买方口径」（实盘 options / 模拟盘 options_sim）
+    两者字段、算法、止盈倍数完全一致, 只有数据隔离; 原来写 `== "options"` 的判定都走这里"""
+    return (mode or TRADE_MODE_DEFAULT) in OPT_BUYER_MODES
+
+
 def _mode_arg(v):
-    """解析 mode 参数: 只认 options/futures, 其余一律回退 options(老前端不带该参数时行为不变)"""
+    """解析 mode 参数: 只认 TRADE_MODES 里的值, 其余一律回退 options(老前端不带该参数时行为不变)"""
     m = (v[0] if isinstance(v, (list, tuple)) and v else v) or "options"
     return m if m in TRADE_MODES else TRADE_MODE_DEFAULT
 
@@ -4128,7 +4136,8 @@ def trade_upsert(payload):
     payload["close_reason"] = _cr if payload.get("op_type") == "close" else ""
     # v51.07: 开仓状态归一(normal/trail); 只有「期权买方 + 开仓行」才有这个口径, 其余存空
     payload["open_state"] = (norm_open_state(payload.get("open_state"))
-                             if (payload.get("op_type") == "open" and payload.get("mode") == "options")
+                             if (payload.get("op_type") == "open"
+                                 and is_opt_buyer(payload.get("mode")))
                              else "")
     vals = [payload.get(f) for f in fields]
     if rec_id:
@@ -4254,7 +4263,7 @@ def trade_groups(strategy=None, mode="options", fee_mode=FEE_MODE_DEFAULT):
         _fee = group_fee(items, opens, closes, mode, fee_mode)
         # v51.13: 开仓状态(仅期权买方) —— 该组最早一条带状态的记录; 其它模式留空
         _ost = ""
-        if mode == "options":
+        if is_opt_buyer(mode):
             _ost = OPEN_STATE_NORMAL
             for _x in sorted(opens, key=lambda y: ((y.get("open_date") or ""), y.get("id") or 0)):
                 if _x.get("open_state"):
@@ -4298,7 +4307,7 @@ def _options_tp_targets(underlying, mode, holdings, opens):
       只有全部平完(holdings 空)才退回开仓记录, 免得点进一条已平的记录时这块是空白。
     返回 [{contract, call_put, qty, price, mult, premium_per_lot, cost, targets:[...]}] 或 []
     """
-    if mode != "options":
+    if not is_opt_buyer(mode):
         return []
     # v51.07: 止盈倍数按**该批次的开仓状态**取(移动止损触发后 → 4/8/12/16)
     #   同一批次应当一致; 取最早带状态的持仓记录, 都没有 → normal(老数据行为不变)
@@ -4833,7 +4842,7 @@ def trade_detail(underlying, strategy=TRADE_STRATEGY_DEFAULT, mode="options", ba
     _open_premium = round(sum((x.get("premium") or 0) for x in opens), 2)
     _hold_premium = round(sum((h.get("premium") or 0) for h in holdings), 2)
     _closed_premium = 0.0
-    if mode == "options":
+    if is_opt_buyer(mode):
         for x in closes:
             _prod = fee_product(underlying, x.get("contract"))
             _m = _option_mult(_prod) if _prod else 1.0
@@ -4844,7 +4853,7 @@ def trade_detail(underlying, strategy=TRADE_STRATEGY_DEFAULT, mode="options", ba
     _mult = 1.0
     if opens:
         _prod0 = fee_product(underlying, opens[0].get("contract"))
-        if mode == "options":
+        if is_opt_buyer(mode):
             _mult = _option_mult(_prod0) or 1.0
         else:
             _c0 = get_contract(_prod0) if _prod0 else None
@@ -4871,7 +4880,7 @@ def trade_detail(underlying, strategy=TRADE_STRATEGY_DEFAULT, mode="options", ba
                 "realized": round(total_pnl, 2),
                 "full_closed": not has_pos,
                 "residual": round(_hold_premium - _closed_premium + _loss_amt, 2) if has_pos else 0.0,
-            } if mode == "options" else None,
+            } if is_opt_buyer(mode) else None,
             # v50.70: 手续费合计 / 净盈亏(毛盈亏 − 手续费) / 当前手续费口径
             "fee_total": fee_total,
             "fee_mode": norm_fee_mode(fee_mode),
@@ -5140,7 +5149,7 @@ def trade_import_record(r):
         # v51.07: 开仓状态与 trade_upsert 同口径(只有期权买方开仓行才有)
         "open_state": (norm_open_state(r.get("open_state"))
                        if (r.get("op_type") == "open"
-                           and (r.get("mode") or TRADE_MODE_DEFAULT) == "options")
+                           and is_opt_buyer(r.get("mode")))
                        else ""),
         # v53.4: 卖方止盈/止损价与比例（老备份没有这些键 → None，不影响恢复）
         "tp_price": r.get("tp_price"),
@@ -6394,6 +6403,21 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 .maintab:not(.active):hover{background:var(--panel2);color:var(--text)}
 /* v50.99 侧边栏显示设置: 关掉的入口不占位; 但它一旦成为当前页仍然显示
    (「加入记录」等程序跳转不会跳到看不见的页面, 用户永远知道自己站在哪) */
+/* v55.0: 模拟盘 tab —— 图标右下角「模拟」角标 + 选中态用琥珀色(与实盘的绿色区分) */
+.maintab .mi.simi{position:relative}
+.maintab .mi .simdot{position:absolute;right:-10px;bottom:-6px;font-style:normal;font-size:9px;
+  line-height:1;padding:2px 3px;border-radius:4px;background:#f0a63c;color:#1a1206;font-weight:700;
+  letter-spacing:0}
+.maintab.simtab.active{background:linear-gradient(135deg,#f0a63c,#d9822b);color:#2a1a04}
+.maintab.simtab.active small{opacity:.9}
+/* 模拟盘顶部横幅 */
+.sim-banner{display:flex;align-items:center;gap:8px;margin:0 0 14px;padding:10px 14px;border-radius:12px;
+  border:1px solid rgba(240,166,60,.45);background:rgba(240,166,60,.12);color:#f0a63c;
+  font-size:13px;font-weight:600}
+.sim-banner b{color:#ffc46b}
+.sim-banner .sbdot{width:8px;height:8px;border-radius:50%;background:#f0a63c;flex:none}
+.btn.simbtn{background:rgba(240,166,60,.14)!important;color:#f0a63c!important;border-color:rgba(240,166,60,.5)!important}
+.btn.simbtn:hover{background:rgba(240,166,60,.24)!important}
 .maintab.tab-off{display:none}
 .maintab.tab-off.active{display:flex}
 .main{flex:1;min-width:0}
@@ -7100,6 +7124,8 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
   <aside class="side" id="mainTabs">
     <div class="maintab active" data-tab="calc"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="10" width="48" height="56" rx="10" fill="none" stroke="var(--mk-main)" stroke-width="8"/><rect x="35" y="18" width="30" height="11" rx="3" fill="var(--mk-acc)"/><rect x="34" y="34" width="13" height="13" rx="1.5" fill="var(--mk-main)"/><rect x="53" y="34" width="13" height="13" rx="1.5" fill="var(--mk-main)"/><rect x="34" y="49" width="13" height="13" rx="1.5" fill="var(--mk-main)"/><rect x="53" y="49" width="13" height="13" rx="1.5" fill="var(--mk-main)"/></svg></span><span class="mt">开仓计算</span><small>期货 · 期权</small></div>
     <div class="maintab" data-tab="trades"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="48" height="11" rx="3" fill="var(--mk-main)"/><rect x="26" y="53" width="30" height="11" rx="3" fill="var(--mk-acc)"/></svg></span><span class="mt">交易记录</span><small>期权买方</small></div>
+    <!-- v55.0: 期权买方模拟盘 —— 与实盘同界面同算法, 数据隔离; 图标右下角带「模拟」角标 -->
+    <div class="maintab simtab" data-tab="tradesSim"><span class="mi simi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="48" height="11" rx="3" fill="var(--mk-main)" opacity=".55"/><rect x="26" y="53" width="30" height="11" rx="3" fill="var(--mk-main)" opacity=".55"/><circle cx="72" cy="26" r="14" fill="none" stroke="var(--mk-acc)" stroke-width="6"/><path d="M66 26 L71 31 L79 21" fill="none" stroke="var(--mk-acc)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><i class="simdot">模拟</i></span><span class="mt">交易记录</span><small>模拟盘</small></div>
     <div class="maintab" data-tab="tradesDual"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="22" y="36" width="26" height="11" rx="3" fill="var(--mk-main)"/><rect x="52" y="36" width="26" height="11" rx="3" fill="var(--mk-acc)"/><rect x="22" y="53" width="56" height="11" rx="3" fill="var(--mk-base)" opacity=".55"/></svg></span><span class="mt">交易记录</span><small>期权双买</small></div>
     <div class="maintab" data-tab="tradesSeller"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><path d="M50 16 L50 34 M41 26 L50 35 L59 26" fill="none" stroke="var(--mk-acc)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><rect x="26" y="46" width="48" height="11" rx="3" fill="var(--mk-main)"/></svg></span><span class="mt">交易记录</span><small>期权卖方</small></div>
     <div class="maintab" data-tab="tradesFut"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="30" height="11" rx="3" fill="var(--mk-acc)"/><rect x="26" y="53" width="48" height="11" rx="3" fill="var(--mk-main)"/></svg></span><span class="mt">交易记录</span><small>期货模式</small></div>
@@ -7615,6 +7641,8 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
         <div id="rTargetsO" class="anim" style="margin-top:16px"></div>
         <div class="opt-actions anim">
           <button class="btn cyan sm" id="btnAddOpt" title="把这次测算写入「交易记录 · 期权买方」的开仓记录，并跳过去">📥 加入记录</button>
+          <!-- v55.0: 同一份测算存到「模拟盘」——字段算法一样, 只是 mode 不同, 不占实盘统计 -->
+          <button class="btn sm simbtn" id="btnAddOptSim" title="把这次测算写入「交易记录 · 期权买方（模拟盘）」—— 数据与实盘分开, 不影响实盘盈亏">📥 加入记录（模拟盘）</button>
           <span class="tip" style="margin:0">写入后可在交易记录里补备注 / 平仓；合约代码由「合约年月 + 行权价」自动拼出</span>
         </div>
         <div class="warnbox hidden" id="rWarnO"></div>
@@ -7861,6 +7889,11 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
   <!-- ============================ 期权交易记录 ============================ -->
   <div id="tradesArea" class="hidden">
     <div class="wrap">
+      <!-- v55.0: 模拟盘横幅 —— 只在模拟盘 tab 显示, 进页面第一眼就知道这不是实盘 -->
+      <div class="sim-banner hidden" id="simBanner">
+        <span class="sbdot"></span>
+        <span>模拟盘 · 虚拟资金练习记录，<b>不计入实盘盈亏与统计</b></span>
+      </div>
       <header class="trades-header">
         <div class="trades-toolbar">
           <!-- 筛选开关统一成按钮外观(v50.55): 与右边「🙈 隐藏统计」同款 .btn.xs.ghost 尺寸/圆角 -->
@@ -8378,6 +8411,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
       <div class="tp-list" id="tpList">
         <label class="tp-item"><input type="checkbox" data-ptab="calc"><span class="tp-t">开仓计算</span><small>期货 · 期权</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="trades"><span class="tp-t">交易记录</span><small>期权买方</small></label>
+        <label class="tp-item"><input type="checkbox" data-ptab="tradesSim"><span class="tp-t">交易记录</span><small>模拟盘</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="tradesDual"><span class="tp-t">交易记录</span><small>期权双买</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="tradesSeller"><span class="tp-t">交易记录</span><small>期权卖方</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="tradesFut"><span class="tp-t">交易记录</span><small>期货模式</small></label>
@@ -9108,6 +9142,7 @@ document.querySelectorAll('#dirSegO button').forEach(b=>{
   });
 });
 if ($('btnAddOpt')) $('btnAddOpt').addEventListener('click', () => addOptionsToTradeRecord());
+if ($('btnAddOptSim')) $('btnAddOptSim').addEventListener('click', () => addOptionsToTradeRecord('options_sim'));
 if ($('btnAddSeller')) $('btnAddSeller').addEventListener('click', () => addSellerToTradeRecord());
 
 /* v53.4: 卖方「存为默认」—— 止盈/止损比例记在本机(localStorage)，下次打开计算器自动带出
@@ -10165,8 +10200,10 @@ function renderO(d){
   }
 }
 
-/* v50.84: 期权买方测算 → 交易记录(单腿, 与「新建开仓」弹窗同一套字段) */
-async function addOptionsToTradeRecord(){
+/* v50.84: 期权买方测算 → 交易记录(单腿, 与「新建开仓」弹窗同一套字段)
+   v55.0: targetMode 可传 'options_sim' —— 同一份测算存进模拟盘(数据隔离, 不占实盘统计) */
+async function addOptionsToTradeRecord(targetMode){
+  const toSim = (targetMode === 'options_sim');
   if (curMode !== 'options'){ alert('请先切到开仓计算器的「期权买方」'); return; }
   const d = lastCalcO;
   if (!d){ alert('测算结果还没生成，请稍候再点'); return; }
@@ -10176,7 +10213,7 @@ async function addOptionsToTradeRecord(){
   // ⚠ v50.85: 标的带上合约年月(如 p2701) —— 不带的话主表里不同月份的记录都挤成一条「p」
   const und = d.code + (d.month || '');
   const payload = {
-    mode: 'options',
+    mode: toSim ? 'options_sim' : 'options',   // v55.0
     underlying: und,
     contract: d.contract_code,
     batch: newBatch(),
@@ -10190,7 +10227,7 @@ async function addOptionsToTradeRecord(){
     premium: Math.round(d.premium_per_lot * d.max_lots * 100) / 100,   // 每手 × 手数
     open_delta: d.delta,
     open_state: (d.open_state || openStateO),   // v51.07: 正常 / 移动止损触发后
-    note: '来自开仓计算器 · ' + d.contract + (d.month ? ' ' + d.month : '')
+    note: '来自开仓计算器' + (toSim ? '（模拟盘）' : '') + ' · ' + d.contract + (d.month ? ' ' + d.month : '')
           + (d.call_put === 'P' ? ' 看跌 put' : ' 看涨 call')
           + ' 行权价 ' + (d.strike_fmt || '—') + ' @' + fmtTrim(d.entry_price),
   };
@@ -10199,11 +10236,11 @@ async function addOptionsToTradeRecord(){
       body: JSON.stringify(payload)});
     const j = await r.json();
     if (!j.ok){ alert('加入记录失败：' + (j.error || '未知错误')); return; }
-    // 与期货/双买一致: 不弹成功框, 直接跳到「交易记录 · 期权买方」并打开这条记录
+    // 与期货/双买一致: 不弹成功框, 直接跳到对应记录页并打开这条
     if (typeof TradeUI !== 'undefined'){
-      TradeUI.setMode('options');
+      TradeUI.setMode(toSim ? 'options_sim' : 'options');
       await TradeUI.refresh();
-      const tab = document.querySelector('#mainTabs .maintab[data-tab="trades"]');
+      const tab = document.querySelector('#mainTabs .maintab[data-tab="' + (toSim ? 'tradesSim' : 'trades') + '"]');
       if (tab) tab.click();
       TradeUI.loadDetail(und, payload.batch);
     }
@@ -10910,8 +10947,11 @@ const TradeUI = {
   /* 切模式: 只改状态与文案, 数据由 refresh() 拉 */
   setMode(m){
     // v53.0: seller = 期权卖方(期权口径, 但没有 delta 中性那套)
+    // v55.0: options_sim = 期权买方模拟盘(同界面同算法, 数据隔离)
     const nm = (m === 'futures') ? 'futures'
-      : (m === 'dual' ? 'dual' : (m === 'seller' ? 'seller' : 'options'));
+      : (m === 'dual' ? 'dual'
+        : (m === 'seller' ? 'seller'
+          : (m === 'options_sim' ? 'options_sim' : 'options')));
     const changed = (this.mode !== nm);
     this.mode = nm;
     const isFut = nm === 'futures';
@@ -10921,8 +10961,16 @@ const TradeUI = {
     const isDual = nm === 'dual';
     // v51.14: 「统计口径(按开仓状态)」只有期权买方有这个概念
     if (typeof this.syncStateSeg === 'function') this.syncStateSeg();
-    const _mname = isFut ? '期货' : (isDual ? '期权双买' : (nm === 'seller' ? '期权卖方' : '期权买方'));
+    const isSim = nm === 'options_sim';
+    // 模拟盘复用期权买方的布局/字段样式, 只多一个 data-sim 标记(横幅、配色用)
+    if (lay) lay.dataset.sim = isSim ? '1' : '';
+    const _mname = isFut ? '期货'
+      : (isDual ? '期权双买'
+        : (nm === 'seller' ? '期权卖方' : (isSim ? '期权买方·模拟盘' : '期权买方')));
     if ($('mainTableTitle')) $('mainTableTitle').textContent = isFut ? '期货交易' : _mname;
+    // v55.0: 模拟盘醒目横幅
+    const _sb = $('simBanner');
+    if (_sb) _sb.classList.toggle('hidden', !isSim);
     if ($('poolTitle')) $('poolTitle').textContent = isFut ? '期货模式监控池' : (_mname + '监控池');
     // v50.60: 期权双买不设品种监控池 → 整块隐藏(标题/列表/按钮一起)
     const pc = $('poolCard');
@@ -10986,6 +11034,8 @@ const TradeUI = {
   /* 接口带 mode + 手续费口径(v50.70: 所有 groups/detail 请求都带上 fee) */
   modeQ(){ return 'mode=' + this.mode + '&fee=' + this.feeMode; },
   isFut(){ return this.mode === 'futures'; },
+  /* v55.0: 「期权买方口径」= 实盘 options / 模拟盘 options_sim —— 字段与算法完全一致 */
+  isOptBuyer(){ return this.mode === 'options' || this.mode === 'options_sim'; },
 
   fmtDate(d){
     if (!d) return '—';
@@ -11304,7 +11354,7 @@ const TradeUI = {
   /* 统计口径下的分组: 统计区间 + 开仓状态; 主表仍用 scopedGroups() */
   statsGroups(){
     const gs = this.scopedGroups();
-    if (this.mode !== 'options' || this.stateFilter === 'all') return gs;
+    if (!this.isOptBuyer() || this.stateFilter === 'all') return gs;
     return gs.filter(g => ((g.open_state || 'normal') === this.stateFilter));
   },
   stateFilterLabel(){
@@ -11457,8 +11507,11 @@ const TradeUI = {
      ⚠ v50.89: 三个模式**分账户**, 各自存一份(`oc-cur-equity-futures` / `-options` / `-dual`),
        切模式时输入框跟着换成该模式的值; 老版本只有一个共用键 `oc-cur-equity`,
        首次读取时把它当默认值(三个模式都继承一次, 之后再各改各的) */
-  curEquityKey(m){ return 'oc-cur-equity-' + ((m || this.mode) === 'futures' ? 'futures'
-                        : ((m || this.mode) === 'dual' ? 'dual' : 'options')); },
+  curEquityKey(m){
+    const k = (m || this.mode);
+    return 'oc-cur-equity-' + (k === 'futures' ? 'futures'
+      : (k === 'dual' ? 'dual' : (k === 'options_sim' ? 'options_sim' : 'options')));
+  },
   getCurEquity(m){
     const k = this.curEquityKey(m);
     let v = null, legacy = null;
@@ -11523,7 +11576,7 @@ const TradeUI = {
          + (this.rangeBasis === 'close' ? '按最后一笔平仓时间' : '按开仓时间') + '）')
       + ' · 区间内 ' + s.n + ' 条'
       // v51.14: 统计口径(全部/正常/移动止损) 一起写进 tooltip, 免得只看数字不知道筛的是哪批
-      + (this.mode === 'options' && this.stateFilter !== 'all'
+      + (this.isOptBuyer() && this.stateFilter !== 'all'
           ? '\n统计口径：' + this.stateFilterLabel() + '（下方主表不受影响）' : '')
       // v50.77: 持仓数不受区间影响, 说明一下免得跟"区间内 N 条"对不上
       + (this.range === 'all' ? '' : '\n持仓中 ' + s.holding + ' 条按**全部记录**算（持仓不受统计区间影响）');
@@ -11660,7 +11713,7 @@ const TradeUI = {
     if (!box) return;
     const r = this.risk;
     if (!r || !r.positions){ box.classList.add('hidden'); box.innerHTML = ''; box.title = ''; return; }
-    const isOpt = this.mode === 'options' || this.mode === 'dual';
+    const isOpt = this.isOptBuyer() || this.mode === 'dual';
     const money = v => 'CN¥' + Number(v || 0).toLocaleString('en-US', {maximumFractionDigits: 2});
     const occLabel = isOpt ? '占用权利金' : '占用保证金';
     const lossLabel = isOpt ? '最大亏损' : '理论最大亏损';
@@ -11807,7 +11860,7 @@ const TradeUI = {
       if (q) msg = '没有匹配「' + q + '」的记录';
       else if (this.range !== 'all') msg = '「' + this.rangeLabel() + '」区间内没有记录（点上方「全部」可查看所有记录）';
       else msg = '暂无记录，点上面「新建开仓」添加';
-      tb.innerHTML = '<tr><td colspan="' + (this.mode === 'options' ? 9 : 8)
+      tb.innerHTML = '<tr><td colspan="' + (this.isOptBuyer() ? 9 : 8)
         + '" style="text-align:center;padding:18px;color:var(--sub)">'
         + escHtml(msg) + '</td></tr>';
       return;
@@ -11835,8 +11888,8 @@ const TradeUI = {
          ⚠ 老记录把 多/空 直接写进了标的(如 fu2612多) → 展示时剥掉这一段, 统一改成徽章。
            但**只在写法与 call_put 一致时才剥**: 不一致的记录(如标的写「空」而合约是 C)
            保持原样 + 徽章按合约走, 并在悬停里提示核对 —— 不静默改掉用户自己写的东西 */
-      const cpTxt = (this.mode === 'options' && g.call_put === 'C') ? '多'
-                  : ((this.mode === 'options' && g.call_put === 'P') ? '空' : '');
+      const cpTxt = (this.isOptBuyer() && g.call_put === 'C') ? '多'
+                  : ((this.isOptBuyer() && g.call_put === 'P') ? '空' : '');
       const cpCls = cpTxt === '空' ? 'short' : 'long';
       const tailM = nameRaw.match(/(空头|空|多头|多)$/);
       const nameTail = tailM ? tailM[1] : '';
@@ -11851,7 +11904,7 @@ const TradeUI = {
       // v51.02/v51.03: 期权买方标的后面带「剩余到期天数」
       //   只看**当前还持仓**的合约, 多个合约时取最近到期的那条; 全部平完 → 不显示
       const hold = (g.hold_contracts && g.hold_contracts.length) ? g.hold_contracts : [];
-      const dteChip = (this.mode === 'options' && hold.length)
+      const dteChip = (this.isOptBuyer() && hold.length)
         ? '<span class="dte" data-codes="' + escHtml(hold.join(',')) + '"></span>' : '';
       // v51.04: 期权双买 —— 标的右侧显示「已开 N 天」, 超过 30 天转红(提醒这个组合持有一段时间了)
       //   ⚠ 只给还有持仓的记录算: 全平的记录「开仓距今」只会越来越大, 没有参考价值
@@ -11864,7 +11917,7 @@ const TradeUI = {
       // v51.13: 开仓状态(仅期权买方) —— trail 橙 / normal 灰
       // v52.11: 两个都得是胶囊 —— 之前 trail 用 tag、normal 用 dim 小字, 同一列两种形态看着不齐
       // v53.9: 三种状态 —— 正常(灰) / 移动止损(橙) / 止盈回归(紫)
-      const osChip = (this.mode === 'options')
+      const osChip = (this.isOptBuyer())
         ? (g.open_state === 'trail'
             ? '<span class="tag os-trail">移动止损</span>'
             : (g.open_state === 'regress'
@@ -11957,7 +12010,7 @@ const TradeUI = {
 
   /* v51.07: 期权买方「开仓状态」—— 只有移动止损触发后才占位置(正常开仓是默认, 不额外显示) */
   openStateMetaExtra(d){
-    if (this.mode !== 'options') return '';
+    if (!this.isOptBuyer()) return '';
     if ((d.open_state || 'normal') !== 'trail') return '';
     const mults = (d.tp_multiples || [4, 8, 12, 16]).join(' / ');
     return `<br><span class="tag" style="background:rgba(255,180,80,.18);color:#ffb450">移动止损触发后开仓</span>`
@@ -12043,7 +12096,7 @@ const TradeUI = {
     const box = $('tdRisk');
     if (!box) return;
     const p = d && d.premium;
-    if (this.mode !== 'options' || !p){ box.innerHTML = ''; return; }
+    if (!this.isOptBuyer() || !p){ box.innerHTML = ''; return; }
     const money = v => '¥ ' + Number(v || 0).toLocaleString('en-US', {maximumFractionDigits: 2});
     const res = Number(p.residual || 0);
     const realized = Number(p.realized || 0);
@@ -12187,7 +12240,7 @@ const TradeUI = {
     const box = $('tdTpTargets');
     if (!box) return;
     const gs = d && d.tp_targets;
-    if (this.mode !== 'options' || !gs || !gs.length){ box.innerHTML = ''; return; }
+    if (!this.isOptBuyer() || !gs || !gs.length){ box.innerHTML = ''; return; }
     const money = v => '¥ ' + Number(v || 0).toLocaleString('en-US',{maximumFractionDigits:2});
     // 从合约代码开头的字母解析品种 → 取单位(元/吨、元/克…), 与计算器同一口径
     const unitOf = code => {
@@ -12384,7 +12437,10 @@ const TradeUI = {
     document.querySelector('.trades-layout').classList.add('has-detail');
     $('tradeDetailPanel').classList.remove('hidden');
     const _dM = (this.mode === 'dual') ? this.monthFromContracts(d.holdings) : '';
-    $('tdTitle').textContent = this.underlyingText(d.underlying) + (_dM ? ' ' + _dM : '') + ' 详情';
+    // v55.0: 模拟盘的详情标题前面加醒目标记, 免得和实盘混淆
+    const _simTag = (this.mode === 'options_sim') ? '【模拟盘】' : '';
+    $('tdTitle').textContent = _simTag + this.underlyingText(d.underlying) + (_dM ? ' ' + _dM : '') + ' 详情';
+    if ($('tdTitle')) $('tdTitle').style.color = (this.mode === 'options_sim') ? '#f0a63c' : '';
     // v51.05: 双买详情页标题旁也挂「已开 N 天」(与主表同一口径; 全平则不显示)
     {
       const _ageEl = $('tdAge');
@@ -12952,7 +13008,7 @@ const TradeUI = {
       document.getElementById('tmCloseReasonWrap').style.display = isOpen ? 'none' : '';
     // v51.07: 开仓状态只在「期权买方 + 开仓」时出现(双买/期货/平仓都没有这个概念)
     const _osWrap = document.getElementById('tmOpenStateWrap');
-    if (_osWrap) _osWrap.style.display = (isOpen && this.mode === 'options') ? '' : 'none';
+    if (_osWrap) _osWrap.style.display = (isOpen && this.isOptBuyer()) ? '' : 'none';
 
     // 预设值(编辑模式)
     if (preset.id){
@@ -13367,7 +13423,7 @@ const TradeUI = {
       // v51.02: 平仓原因(开仓行强制空)
       close_reason: isOpen ? '' : (($('tmCloseReason') || {}).value || ''),
       // v51.07: 开仓状态(只有期权买方有这个口径; 其它模式/平仓行留空)
-      open_state: (this.mode === 'options' && isOpen) ? (this._openState || 'normal') : '',
+      open_state: (this.isOptBuyer() && isOpen) ? (this._openState || 'normal') : '',
       note: $('tmNote').value,
       mode: this.mode,
       batch: ($('tradeModalBg').dataset.batch || ''),   // v50.47: 跟随批次, 平仓/加仓落进同一条主页记录
@@ -13553,7 +13609,7 @@ const FundUI = {
   legendOff: {monthly:new Set(), yearly:new Set()},
 
   /* ---- v50.99 侧边栏显示设置 (只隐藏入口, 数据照存) ---- */
-  sideTabKeys(){ return ['calc','trades','tradesDual','tradesSeller','tradesFut','funds','equity']; },
+  sideTabKeys(){ return ['calc','trades','tradesSim','tradesDual','tradesSeller','tradesFut','funds','equity']; },
   sideTabsOn(){
     const all = this.sideTabKeys();
     try{
@@ -13579,6 +13635,11 @@ const FundUI = {
       if (!localStorage.getItem('oc-side-mig53')){
         if (arr.indexOf('tradesSeller') < 0){ arr = arr.concat(['tradesSeller']); localStorage.setItem('oc-side-tabs-v2', JSON.stringify(arr)); }
         localStorage.setItem('oc-side-mig53', '1');
+      }
+      // v55.0: 同理补「交易记录·期权买方（模拟盘）」
+      if (!localStorage.getItem('oc-side-mig55')){
+        if (arr.indexOf('tradesSim') < 0){ arr = arr.concat(['tradesSim']); localStorage.setItem('oc-side-tabs-v2', JSON.stringify(arr)); }
+        localStorage.setItem('oc-side-mig55', '1');
       }
       const on = all.filter(k => arr.indexOf(k) >= 0);
       return on.length ? on : all.slice();   // 空/全非法 → 当作没设过, 别把侧栏清空
@@ -13673,12 +13734,15 @@ const FundUI = {
         $('equityArea').classList.toggle('hidden', tab !== 'equity');   // v52.0
         if (tab === 'equity' && typeof EqUI !== 'undefined') EqUI.reload();
         const isTradeTab = (tab === 'trades' || tab === 'tradesDual'
-                            || tab === 'tradesSeller' || tab === 'tradesFut');   // v53.0 加卖方
+                            || tab === 'tradesSeller' || tab === 'tradesFut'
+                            || tab === 'tradesSim');   // v55.0 加模拟盘
         $('tradesArea').classList.toggle('hidden', !isTradeTab);
         // 两个交易记录 tab 共用同一套界面, 靠 mode 切换字段与标签
         if (isTradeTab && typeof TradeUI !== 'undefined') {
           TradeUI.setMode(tab === 'tradesFut' ? 'futures'
-            : (tab === 'tradesDual' ? 'dual' : (tab === 'tradesSeller' ? 'seller' : 'options')));
+            : (tab === 'tradesDual' ? 'dual'
+              : (tab === 'tradesSeller' ? 'seller'
+                : (tab === 'tradesSim' ? 'options_sim' : 'options'))));
         }
         // header 标题随 tab 联动
         const titles = {
@@ -13687,6 +13751,7 @@ const FundUI = {
           tradesDual:{t:'交易记录：期权双买', s:'call + put 两腿同批次记录 · 逐笔盈亏 · 复盘'},
           tradesSeller:{t:'交易记录：期权卖方', s:'卖出开仓收权利金 · 止盈止损 · 逐笔盈亏'},   // v53.0
           tradesFut: {t:'交易记录：期货模式', s:'期货开平仓逐笔记录 · 持仓汇总 · 复盘笔记'},
+          tradesSim: {t:'交易记录：期权买方（模拟盘）', s:'模拟盘专用户 · 虚拟资金 · 不计入实盘统计'},   // v55.0
           funds:  {t:'资金曲线',        s:'期权买方 · 期货 · 期权双买 多策略记录'},
           equity: {t:'账户权益K线',     s:'每日收盘权益 · 日线/月线 · 收盘价口径'}
         };
@@ -13697,6 +13762,7 @@ const FundUI = {
           tradesDual:'<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="#E8EDF2"/><rect x="22" y="36" width="26" height="11" rx="3" fill="#7FA8CC"/><rect x="52" y="36" width="26" height="11" rx="3" fill="#E8B255"/><rect x="22" y="53" width="56" height="11" rx="3" fill="#7FA8CC" opacity=".55"/></svg>',
           tradesSeller:'<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="#E8EDF2"/><path d="M50 16 L50 34 M41 26 L50 35 L59 26" fill="none" stroke="#E8B255" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><rect x="26" y="46" width="48" height="11" rx="3" fill="#7FA8CC"/></svg>',
           tradesFut: '<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="#E8EDF2"/><rect x="26" y="36" width="30" height="11" rx="3" fill="#E8B255"/><rect x="26" y="53" width="48" height="11" rx="3" fill="#7FA8CC"/></svg>',
+          tradesSim: '<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="#E8EDF2"/><rect x="26" y="36" width="48" height="11" rx="3" fill="#7FA8CC" opacity=".5"/><rect x="26" y="53" width="30" height="11" rx="3" fill="#7FA8CC" opacity=".5"/><circle cx="72" cy="26" r="14" fill="none" stroke="#E8B255" stroke-width="6"/><path d="M66 26 L71 31 L79 21" fill="none" stroke="#E8B255" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
           funds:  '<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="#E8EDF2"/><path d="M25 62 L42 48 L57 57 L74 31" fill="none" stroke="#7FA8CC" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/><circle cx="75" cy="30" r="7" fill="#E8B255"/></svg>',
           equity: '<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="20" y="30" width="12" height="34" rx="2" fill="none" stroke="#7FA8CC" stroke-width="7"/><rect x="44" y="18" width="12" height="46" rx="2" fill="#E8B255"/><rect x="68" y="40" width="12" height="24" rx="2" fill="none" stroke="#7FA8CC" stroke-width="7"/><rect x="16" y="76" width="68" height="7" rx="3.5" fill="#E8EDF2"/></svg>'
         };
