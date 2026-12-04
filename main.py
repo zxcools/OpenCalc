@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5500            # 与 README 版本号 v55.0 对齐(数值比较用于单实例接管)
+APP_VERSION = 5501            # 与 README 版本号 v55.1 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -6410,6 +6410,9 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
   letter-spacing:0}
 .maintab.simtab.active{background:linear-gradient(135deg,#f0a63c,#d9822b);color:#2a1a04}
 .maintab.simtab.active small{opacity:.9}
+/* v55.1: 显示设置里的「模拟」前置小标 */
+.tp-sim{display:inline-block;margin-right:6px;padding:1px 5px;border-radius:4px;
+  background:#f0a63c;color:#1a1206;font-style:normal;font-size:10px;font-weight:700;vertical-align:1px}
 /* 模拟盘顶部横幅 */
 .sim-banner{display:flex;align-items:center;gap:8px;margin:0 0 14px;padding:10px 14px;border-radius:12px;
   border:1px solid rgba(240,166,60,.45);background:rgba(240,166,60,.12);color:#f0a63c;
@@ -7125,7 +7128,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
     <div class="maintab active" data-tab="calc"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="10" width="48" height="56" rx="10" fill="none" stroke="var(--mk-main)" stroke-width="8"/><rect x="35" y="18" width="30" height="11" rx="3" fill="var(--mk-acc)"/><rect x="34" y="34" width="13" height="13" rx="1.5" fill="var(--mk-main)"/><rect x="53" y="34" width="13" height="13" rx="1.5" fill="var(--mk-main)"/><rect x="34" y="49" width="13" height="13" rx="1.5" fill="var(--mk-main)"/><rect x="53" y="49" width="13" height="13" rx="1.5" fill="var(--mk-main)"/></svg></span><span class="mt">开仓计算</span><small>期货 · 期权</small></div>
     <div class="maintab" data-tab="trades"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="48" height="11" rx="3" fill="var(--mk-main)"/><rect x="26" y="53" width="30" height="11" rx="3" fill="var(--mk-acc)"/></svg></span><span class="mt">交易记录</span><small>期权买方</small></div>
     <!-- v55.0: 期权买方模拟盘 —— 与实盘同界面同算法, 数据隔离; 图标右下角带「模拟」角标 -->
-    <div class="maintab simtab" data-tab="tradesSim"><span class="mi simi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="48" height="11" rx="3" fill="var(--mk-main)" opacity=".55"/><rect x="26" y="53" width="30" height="11" rx="3" fill="var(--mk-main)" opacity=".55"/><circle cx="72" cy="26" r="14" fill="none" stroke="var(--mk-acc)" stroke-width="6"/><path d="M66 26 L71 31 L79 21" fill="none" stroke="var(--mk-acc)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><i class="simdot">模拟</i></span><span class="mt">交易记录</span><small>模拟盘</small></div>
+    <div class="maintab simtab" data-tab="tradesSim"><span class="mi simi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="48" height="11" rx="3" fill="var(--mk-main)" opacity=".55"/><rect x="26" y="53" width="30" height="11" rx="3" fill="var(--mk-main)" opacity=".55"/><circle cx="72" cy="26" r="14" fill="none" stroke="var(--mk-acc)" stroke-width="6"/><path d="M66 26 L71 31 L79 21" fill="none" stroke="var(--mk-acc)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><i class="simdot">模拟</i></span><span class="mt">交易记录</span><small>期权买方</small></div>
     <div class="maintab" data-tab="tradesDual"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="22" y="36" width="26" height="11" rx="3" fill="var(--mk-main)"/><rect x="52" y="36" width="26" height="11" rx="3" fill="var(--mk-acc)"/><rect x="22" y="53" width="56" height="11" rx="3" fill="var(--mk-base)" opacity=".55"/></svg></span><span class="mt">交易记录</span><small>期权双买</small></div>
     <div class="maintab" data-tab="tradesSeller"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><path d="M50 16 L50 34 M41 26 L50 35 L59 26" fill="none" stroke="var(--mk-acc)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><rect x="26" y="46" width="48" height="11" rx="3" fill="var(--mk-main)"/></svg></span><span class="mt">交易记录</span><small>期权卖方</small></div>
     <div class="maintab" data-tab="tradesFut"><span class="mi"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="16" y="74" width="68" height="8" rx="4" fill="var(--mk-base)"/><rect x="26" y="36" width="30" height="11" rx="3" fill="var(--mk-acc)"/><rect x="26" y="53" width="48" height="11" rx="3" fill="var(--mk-main)"/></svg></span><span class="mt">交易记录</span><small>期货模式</small></div>
@@ -8411,7 +8414,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
       <div class="tp-list" id="tpList">
         <label class="tp-item"><input type="checkbox" data-ptab="calc"><span class="tp-t">开仓计算</span><small>期货 · 期权</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="trades"><span class="tp-t">交易记录</span><small>期权买方</small></label>
-        <label class="tp-item"><input type="checkbox" data-ptab="tradesSim"><span class="tp-t">交易记录</span><small>模拟盘</small></label>
+        <label class="tp-item"><input type="checkbox" data-ptab="tradesSim"><span class="tp-t"><i class="tp-sim">模拟</i>交易记录</span><small>期权买方</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="tradesDual"><span class="tp-t">交易记录</span><small>期权双买</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="tradesSeller"><span class="tp-t">交易记录</span><small>期权卖方</small></label>
         <label class="tp-item"><input type="checkbox" data-ptab="tradesFut"><span class="tp-t">交易记录</span><small>期货模式</small></label>
@@ -11341,10 +11344,11 @@ const TradeUI = {
       el.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     const bar = $('stateSegBar');
-    if (bar) bar.classList.toggle('hidden', this.mode !== 'options');   // 双买/期货没有开仓状态
+    // v55.1: 模拟盘也是期权买方口径 → 同样有开仓状态, 统计口径要显示
+    if (bar) bar.classList.toggle('hidden', !this.isOptBuyer());   // 双买/期货没有开仓状态
   },
   setStateFilter(v){
-    const nv = (v === 'normal' || v === 'trail') ? v : 'all';
+    const nv = (v === 'normal' || v === 'trail' || v === 'regress') ? v : 'all';
     if (nv === this.stateFilter) return;
     this.stateFilter = nv;
     try { localStorage.setItem('oc-trade-state', nv); } catch (e) {}

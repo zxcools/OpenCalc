@@ -5408,8 +5408,8 @@ async function main() {
   // v53.3: v53.0 加了「期权卖方」这个 tab，之前的 6 项断言没跟上
   check('侧栏: 八个 tab 小字已去掉冒号',
         v541.sideSmall.length === 8 && !v541.sideHasColon, JSON.stringify(v541.sideSmall));
-  check('侧栏: 小字内容为 期货 · 期权 / 期权买方 / 模拟盘 / 期权双买 / 期权卖方 / 期货模式 / 多策略 / 日线 · 月线',
-        JSON.stringify(v541.sideSmall) === JSON.stringify(['期货 · 期权','期权买方','模拟盘','期权双买','期权卖方','期货模式','多策略','日线 · 月线']),
+  check('侧栏: 小字内容为 期货 · 期权 / 期权买方 / 期权买方(模拟,靠角标区分) / 期权双买 / 期权卖方 / 期货模式 / 多策略 / 日线 · 月线',
+        JSON.stringify(v541.sideSmall) === JSON.stringify(['期货 · 期权','期权买方','期权买方','期权双买','期权卖方','期货模式','多策略','日线 · 月线']),
         JSON.stringify(v541.sideSmall));
   check('测算结果: 期货明细改为两列网格',
         v541.fGrid && v541.fCols === 2 && v541.fPerRow === 2,
