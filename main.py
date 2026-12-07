@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "期货开仓计算器"
-APP_VERSION = 5501            # 与 README 版本号 v55.1 对齐(数值比较用于单实例接管)
+APP_VERSION = 5600            # 与 README 版本号 v56.0 对齐(数值比较用于单实例接管)
 DEFAULT_MARGIN_RATE = 0.16   # 期货保证金率 16%
 FUTURES_RISK_RATIO = 0.01    # 期货默认开仓金额比例 1% (可选项 0.5/1/1.5/2/3/4/5, 默认 1%)
 # 风险额度可选档位(v50.83 加 4% / 5%): 期货、期权买方、期权双买共用同一套档位
@@ -49,30 +49,32 @@ OPTIONS_RISK_RATIO_TRAIL = 0.0075   # v51.07: 移动止损触发后开仓, 默�
 OPTIONS_TP_MULTIPLES = (2, 3, 4, 6)    # 期权买方止盈目标价 = 当前期权价格 × N (v50.90: 2/4/8/16 → 2/3/4/6)
 # v51.07: 开仓状态 —— 正常开仓 / 移动止损触发后开仓(仓位更小、止盈目标更远)
 # v53.9: 再加「止盈回归」—— 与移动止损同一档额度(0.75%)、同一套止盈倍数(4/8/12/16)，只是策略归类不同
+# v56.0: 再加「触碰均线」—— 同上(0.75% / 4-8-12-16)，只是策略归类不同
 OPEN_STATE_NORMAL = "normal"
 OPEN_STATE_TRAIL = "trail"
 OPEN_STATE_REGRESS = "regress"
-OPEN_STATES = (OPEN_STATE_NORMAL, OPEN_STATE_TRAIL, OPEN_STATE_REGRESS)
+OPEN_STATE_TOUCH = "touch"
+OPEN_STATES = (OPEN_STATE_NORMAL, OPEN_STATE_TRAIL, OPEN_STATE_REGRESS, OPEN_STATE_TOUCH)
 OPEN_STATE_NAMES = {OPEN_STATE_NORMAL: "正常开仓", OPEN_STATE_TRAIL: "移动止损触发后开仓",
-                    OPEN_STATE_REGRESS: "止盈回归开仓"}
-# 小仓位档（trail / regress 共用）
-OPEN_STATES_SMALL = (OPEN_STATE_TRAIL, OPEN_STATE_REGRESS)
+                    OPEN_STATE_REGRESS: "止盈回归开仓", OPEN_STATE_TOUCH: "触碰均线开仓"}
+# 小仓位档（trail / regress / touch 共用 0.75% + 4/8/12/16）
+OPEN_STATES_SMALL = (OPEN_STATE_TRAIL, OPEN_STATE_REGRESS, OPEN_STATE_TOUCH)
 OPTIONS_TP_MULTIPLES_TRAIL = (4, 8, 12, 16)
 
 
 def norm_open_state(v):
-    """开仓状态归一: 只认 normal / trail / regress, 其余(含空) → normal(老数据行为不变)"""
+    """开仓状态归一: 只认 normal / trail / regress / touch, 其余(含空) → normal(老数据行为不变)"""
     s = str(v or "").strip().lower()
     return s if s in OPEN_STATES else OPEN_STATE_NORMAL
 
 
 def tp_multiples_of(state):
-    """该开仓状态对应的止盈目标倍数（trail / regress 都是 4/8/12/16）"""
+    """该开仓状态对应的止盈目标倍数（trail / regress / touch 都是 4/8/12/16）"""
     return OPTIONS_TP_MULTIPLES_TRAIL if norm_open_state(state) in OPEN_STATES_SMALL else OPTIONS_TP_MULTIPLES
 
 
 def risk_default_of(state):
-    """该开仓状态对应的默认风险额度(小数) —— trail / regress 都是 0.75%"""
+    """该开仓状态对应的默认风险额度(小数) —— trail / regress / touch 都是 0.75%"""
     return OPTIONS_RISK_RATIO_TRAIL if norm_open_state(state) in OPEN_STATES_SMALL else OPTIONS_RISK_RATIO
 
 MIN_PROFIT_LOSS_RATIO = 1.5  # 盈亏比阈值
@@ -2714,7 +2716,7 @@ def _db_ensure_schema(conn):
         ("close_time", "TEXT"),                         # v50.70 平仓时间 HH:MM
         ("close_today", "TEXT"),                        # v50.74 平今/平昨 手选: ''自动 / '1'平今 / '0'平昨
         ("close_reason", "TEXT"),                       # v51.02 平仓原因(止损触发/阶段止盈/跟踪止损/换月/到期…)
-        ("open_state", "TEXT"),                         # v51.07 开仓状态: normal 正常 / trail 移动止损触发后 / regress 止盈回归
+        ("open_state", "TEXT"),                         # v51.07 开仓状态: normal/trail/regress/touch(v56.0 触碰均线)
     ])
     # v51.15: 账户权益日线(收盘价口径) —— 每天手工录一条「收盘权益 + 可用资金」
     conn.execute(
@@ -6715,6 +6717,8 @@ footer{margin-top:34px;text-align:center;font-size:11.5px;color:var(--sub);opaci
 .tag.os-normal{background:rgba(150,160,155,.16);color:#8d9a92}
 .tag.os-trail{background:rgba(255,180,80,.18);color:#ffb450}
 .tag.os-regress{background:rgba(167,139,250,.18);color:#b39dfb}
+/* v56.0: 触碰均线 —— 浅蓝(与 trail 橙 / regress 紫 / normal 灰区分) */
+.tag.os-touch{background:rgba(110,190,255,.18);color:#7cc4ff}
 /* 方向色(中国习惯): 买入红 / 卖出青; 看涨红 / 看跌青 */
 .tag.buy{background:rgba(255,107,107,.18);color:#ff8484}
 .tag.sell{background:rgba(70,214,234,.18);color:#46d6ea}
@@ -7302,6 +7306,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
             <button type="button" class="active" data-state="normal">正常开仓</button>
             <button type="button" data-state="trail">移动止损后</button>
             <button type="button" data-state="regress">止盈回归</button>
+            <button type="button" data-state="touch">触碰均线</button>
           </div>
         </div>
         <div class="wanhint" id="openStateHintO" style="color:var(--sub)"></div>
@@ -7949,6 +7954,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
             <button type="button" class="fee-opt" data-state="normal" aria-pressed="false">按正常开仓计算</button>
             <button type="button" class="fee-opt" data-state="trail" aria-pressed="false">按移动止损开仓计算</button>
             <button type="button" class="fee-opt" data-state="regress" aria-pressed="false">按止盈回归开仓计算</button>
+            <button type="button" class="fee-opt" data-state="touch" aria-pressed="false">按触碰均线开仓计算</button>
           </span>
         </span>
       </div>
@@ -7974,7 +7980,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
                   <thead><tr>
             <th class="th-sort col-name" data-sort="underlying" title="点击排序：升序 → 降序 → 恢复默认">开仓标的</th>
             <th class="th-sort" data-sort="direction" title="点击排序：升序 → 降序 → 恢复默认">方向</th>
-            <th class="th-sort col-openstate" data-sort="open_state" title="点击排序：正常开仓 / 移动止损触发后开仓 / 止盈回归开仓（仅期权买方有）">开仓状态</th>
+            <th class="th-sort col-openstate" data-sort="open_state" title="点击排序：正常开仓 / 移动止损触发后开仓 / 止盈回归开仓 / 触碰均线开仓（仅期权买方有）">开仓状态</th>
             <th class="th-sort" data-sort="open_date" title="点击排序：升序 → 降序 → 恢复默认">开仓时间</th>
             <th class="th-sort" data-sort="close_status" title="点击排序：升序 → 降序 → 恢复默认">是否平仓</th>
             <th class="th-sort" data-sort="total_pnl" title="点击排序：升序 → 降序 → 恢复默认">平仓盈亏</th>
@@ -8273,6 +8279,7 @@ input[readonly]{background:var(--panel2);color:var(--sub);cursor:not-allowed}
             <button type="button" class="pick-opt active" data-os="normal" aria-pressed="true">正常开仓</button>
             <button type="button" class="pick-opt" data-os="trail" aria-pressed="false">移动止损</button>
             <button type="button" class="pick-opt" data-os="regress" aria-pressed="false">止盈回归</button>
+            <button type="button" class="pick-opt" data-os="touch" aria-pressed="false">触碰均线</button>
           </span>
           <span id="tmOpenStateHint" style="font-size:10.5px;color:var(--sub);margin-top:2px"></span>
         </label>
@@ -9801,15 +9808,18 @@ function renderF(d){
    正常开仓: 默认 3% 权益, 阶段止盈 2/3/4/6 倍
    移动止损触发后开仓: 默认 0.75% 权益, 阶段性止盈 4/8/12/16 倍(仓位更小、目标更远) */
 let openStateO = 'normal';
-const OPEN_STATE_TP_JS = {normal: [2, 3, 4, 6], trail: [4, 8, 12, 16], regress: [4, 8, 12, 16]};
-const OPEN_STATE_LABEL_JS = {normal: '正常开仓', trail: '移动止损触发后开仓', regress: '止盈回归开仓'};
+const OPEN_STATE_TP_JS = {normal: [2, 3, 4, 6], trail: [4, 8, 12, 16],
+                          regress: [4, 8, 12, 16], touch: [4, 8, 12, 16]};
+const OPEN_STATE_LABEL_JS = {normal: '正常开仓', trail: '移动止损触发后开仓',
+                             regress: '止盈回归开仓', touch: '触碰均线开仓'};
 
-// 小仓位档：移动止损 / 止盈回归都是 0.75%
-function openStateRiskPct(st){ return (st === 'trail' || st === 'regress') ? 0.75 : 3; }
-function isSmallState(st){ return st === 'trail' || st === 'regress'; }
+// 小仓位档：移动止损 / 止盈回归 / 触碰均线 都是 0.75%
+const OPEN_STATES_SMALL_JS = ['trail', 'regress', 'touch'];
+function openStateRiskPct(st){ return (OPEN_STATES_SMALL_JS.indexOf(st) >= 0) ? 0.75 : 3; }
+function isSmallState(st){ return OPEN_STATES_SMALL_JS.indexOf(st) >= 0; }
 
 function applyOpenStateO(st, setRisk){
-  openStateO = (st === 'trail' || st === 'regress') ? st : 'normal';
+  openStateO = (OPEN_STATES_SMALL_JS.indexOf(st) >= 0 || st === 'normal') ? st : 'normal';
   document.querySelectorAll('#openStateSegO button').forEach(b=>{
     const on = b.dataset.state === openStateO;
     b.classList.toggle('active', on);
@@ -11348,7 +11358,7 @@ const TradeUI = {
     if (bar) bar.classList.toggle('hidden', !this.isOptBuyer());   // 双买/期货没有开仓状态
   },
   setStateFilter(v){
-    const nv = (v === 'normal' || v === 'trail' || v === 'regress') ? v : 'all';
+    const nv = (v === 'normal' || v === 'trail' || v === 'regress' || v === 'touch') ? v : 'all';
     if (nv === this.stateFilter) return;
     this.stateFilter = nv;
     try { localStorage.setItem('oc-trade-state', nv); } catch (e) {}
@@ -11362,7 +11372,8 @@ const TradeUI = {
     return gs.filter(g => ((g.open_state || 'normal') === this.stateFilter));
   },
   stateFilterLabel(){
-    const m = {normal: '按正常开仓计算', trail: '按移动止损开仓计算', regress: '按止盈回归开仓计算'};
+    const m = {normal: '按正常开仓计算', trail: '按移动止损开仓计算',
+               regress: '按止盈回归开仓计算', touch: '按触碰均线开仓计算'};
     return m[this.stateFilter] || '按全部开仓计算';
   },
   /* 区间说明: 起算日 + 口径 + 区间内条数(未平仓不计入时提示一句) */
@@ -11926,7 +11937,9 @@ const TradeUI = {
             ? '<span class="tag os-trail">移动止损</span>'
             : (g.open_state === 'regress'
                 ? '<span class="tag os-regress">止盈回归</span>'
-                : '<span class="tag os-normal">正常</span>'))
+                : (g.open_state === 'touch'
+                    ? '<span class="tag os-touch">触碰均线</span>'
+                    : '<span class="tag os-normal">正常</span>')))
         : '—';
       return `<tr class="clickable" data-u="${escHtml(g.underlying)}" data-b="${escHtml(g.batch || '')}">
         <td class="col-name"${nameTip ? ' title="' + escHtml(nameTip) + '"' : ''}><b>${escHtml(nameTxt)}</b>${cpBadge}${dteChip}${ageChip}${conTxt}</td>
@@ -13191,7 +13204,7 @@ const TradeUI = {
      有些品种平今与平昨差很多(平今 0 / 平昨 4.3 元/手这种), 自动按时间判不准时能强制。 */
   /* v51.07: 开仓状态分段(期权买方) —— normal 正常 / trail 移动止损触发后 */
   setOpenStateSeg(st){
-    this._openState = (st === 'trail' || st === 'regress') ? st : 'normal';
+    this._openState = (OPEN_STATES_SMALL_JS.indexOf(st) >= 0 || st === 'normal') ? st : 'normal';
     document.querySelectorAll('#tmOpenState .pick-opt').forEach(b=>{
       const on = (b.dataset.os || 'normal') === this._openState;
       b.classList.toggle('active', on);
@@ -13199,9 +13212,8 @@ const TradeUI = {
     });
     const h = $('tmOpenStateHint');
     if (h){
-      h.textContent = (this._openState === 'trail' || this._openState === 'regress')
-        ? (this._openState === 'trail' ? '移动止损触发后开仓' : '止盈回归开仓')
-          + '：默认 0.75% 权益，阶段止盈 4× / 8× / 12× / 16×'
+      h.textContent = isSmallState(this._openState)
+        ? (OPEN_STATE_LABEL_JS[this._openState] || '') + '：默认 0.75% 权益，阶段止盈 4× / 8× / 12× / 16×'
         : '正常开仓：默认 3% 权益，阶段止盈 2× / 3× / 4× / 6×';
     }
   },

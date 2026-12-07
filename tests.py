@@ -2675,8 +2675,8 @@ check("开仓状态(v53.9): 止盈回归默认 0.75%（与移动止损同档）"
       str(_osr["risk_percent"]) + ' / ' + str(_osr["budget"]))
 check("开仓状态(v53.9): 止盈回归阶段止盈 4/8/12/16 倍",
       [t["n"] for t in _osr["targets"]] == [4, 8, 12, 16], str([t["n"] for t in _osr["targets"]]))
-check("开仓状态(v53.9): 三种状态都在白名单里",
-      OPEN_STATES == ("normal", "trail", "regress"), str(OPEN_STATES))
+check("开仓状态(v56.0): 四种状态都在白名单里",
+      OPEN_STATES == ("normal", "trail", "regress", "touch"), str(OPEN_STATES))
 check("开仓状态(v53.9): 止盈回归名称正确",
       OPEN_STATE_NAMES.get("regress") == "止盈回归开仓", str(OPEN_STATE_NAMES))
 check("开仓状态(v53.9): 手填额度仍然优先（止盈回归 + 2% → 2%）",
@@ -2704,6 +2704,42 @@ trade_import_record({"id": 90311, "underlying": _u109, "contract": "cu2612C70000
                      "premium": 9000, "call_put": "C", "mode": "options", "open_state": "regress"})
 check("开仓状态(v53.9): 备份导入带得过去",
       [x for x in trade_list_records(mode="options") if x["id"] == 90311][0]["open_state"] == "regress", '')
+
+# ---- v56.0: 第四种状态「触碰均线」----
+_ost56 = calc_options({"equity": 1000000, "code": "cu", "direction": "long", "entry": 900,
+                       "open_state": "touch"})
+check("开仓状态(v56.0): 触碰均线默认 0.75%（与移动止损同档）",
+      abs(_ost56["risk_percent"] - 0.75) < 1e-9 and abs(_ost56["budget"] - 7500) < 0.01,
+      str(_ost56["risk_percent"]) + ' / ' + str(_ost56["budget"]))
+check("开仓状态(v56.0): 触碰均线阶段止盈 4/8/12/16 倍",
+      [t["n"] for t in _ost56["targets"]] == [4, 8, 12, 16], str([t["n"] for t in _ost56["targets"]]))
+check("开仓状态(v56.0): 名称正确、归一认 touch",
+      OPEN_STATE_NAMES.get("touch") == "触碰均线开仓" and norm_open_state("touch") == "touch", '')
+check("开仓状态(v56.0): tp_multiples_of 对三个小仓位档都给 4/8/12/16",
+      all(tp_multiples_of(x) == (4, 8, 12, 16) for x in ("trail", "regress", "touch"))
+      and tp_multiples_of("normal") == (2, 3, 4, 6), '')
+check("开仓状态(v56.0): 非法值仍然退化成正常开仓（老数据不受影响）",
+      norm_open_state("zzz") == "normal" and norm_open_state("") == "normal", '')
+
+_u56 = "ostate56"
+trade_upsert({"underlying": _u56, "contract": "cu2612C70000", "op_type": "open", "direction": "buy",
+              "open_date": "2026-12-07", "open_price": 900, "qty": 1, "premium": 9000,
+              "call_put": "C", "mode": "options", "batch": "b56", "open_state": "touch"})
+_d56 = trade_detail(_u56, mode="options", batch="b56")
+check("开仓状态(v56.0): 记录存得住，详情带出「触碰均线开仓」",
+      _d56["open_state"] == "touch" and _d56["open_state_name"] == "触碰均线开仓",
+      str(_d56.get("open_state")) + ' / ' + str(_d56.get("open_state_name")))
+check("开仓状态(v56.0): 详情阶段止盈也是 4/8/12/16 倍",
+      [t["n"] for t in (_d56["tp_targets"][0]["targets"] if _d56["tp_targets"] else [])] == [4, 8, 12, 16],
+      str([t["n"] for t in (_d56["tp_targets"][0]["targets"] if _d56.get("tp_targets") else [])]))
+trade_import_record({"id": 90312, "underlying": _u56, "contract": "cu2612C70000", "op_type": "open",
+                     "direction": "buy", "open_date": "2026-12-07", "open_price": 900, "qty": 1,
+                     "premium": 9000, "call_put": "C", "mode": "options", "open_state": "touch"})
+check("开仓状态(v56.0): 备份导入带得过去",
+      [x for x in trade_list_records(mode="options") if x["id"] == 90312][0]["open_state"] == "touch", '')
+check("开仓状态(v56.0): 模拟盘同样支持触碰均线（口径同一套判定）",
+      _main_mod.is_opt_buyer("options_sim")
+      and norm_open_state("touch") == "touch", '')
 
 # ---- v55.0: 期权买方模拟盘（mode = options_sim，与实盘完全隔离）----
 _u55 = "sim55cu"
